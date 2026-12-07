@@ -18,3 +18,15 @@ View your app in AI Studio: https://ai.studio/apps/b094de22-ce82-4a57-8947-520cd
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+## Firebase Hosting Preview
+
+The Firebase Hosting configuration serves the Vite frontend from `dist` and supports client-side routes. This is a static presentation preview only: it does not deploy `server.ts`, so Gemini, WhatsApp, and other `/api/*` features require a separately deployed backend.
+
+Build and deploy the preview with:
+
+```sh
+npm ci
+npm run build
+firebase deploy --only hosting
+```
