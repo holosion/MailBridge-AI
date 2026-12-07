@@ -102,14 +102,47 @@ export interface DeadlineReminder {
   updatedAt?: unknown;
 }
 
+export interface SuggestedReplyDraft {
+  label: string;
+  body: string;
+}
+
+export interface EmailAnalysisExtras {
+  whatsappSummary: string;
+  suggestedReplies: SuggestedReplyDraft[];
+}
+
+export interface WhatsAppPreviewMessage {
+  id: string;
+  direction: 'outbound' | 'inbound';
+  title: string;
+  text: string;
+  status: string;
+  timestampIso: string;
+  messageId?: string;
+}
+
+export interface WhatsAppWebhookEvent {
+  id: string;
+  kind: 'status' | 'inbound';
+  fromOrRecipient: string;
+  textOrStatus: string;
+  providerMessageId?: string;
+  receivedAt: string;
+}
+
 export interface BackendHealth {
   ok: boolean;
   service: string;
   geminiConfigured: boolean;
+  geminiModel?: string;
   whatsappConfigured: boolean;
+  callmebotConfigured?: boolean;
   whatsappTemplateName: string;
   timestamp: string;
 }
+
+export type AutoSendScope = 'all' | 'urgent_only';
 
 export const FOCUS_CATEGORY_OPTIONS = [
   { id: 'university', label: 'University and education' },

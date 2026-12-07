@@ -55,6 +55,10 @@ test('new backend responds correctly without live provider credentials', async (
     ['unconfigured WhatsApp', 'POST', '/api/notifications/whatsapp/verify', { phoneNumber: '+15555550123' }, 503],
     ['invalid webhook', 'POST', '/api/gmail/watch-webhook', {}, 400],
     ['synthetic webhook', 'POST', '/api/gmail/watch-webhook', { message: { data: Buffer.from(JSON.stringify({ emailAddress: 'test@example.test', historyId: '123' })).toString('base64') } }, 200],
+    ['invalid daily digest', 'POST', '/api/ai/daily-digest', { emails: [] }, 400],
+    ['whatsapp webhook verify rejected', 'GET', '/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=abc', undefined, 403],
+    ['whatsapp webhook inbound', 'POST', '/api/webhooks/whatsapp', { entry: [{ changes: [{ value: { messages: [{ id: 'wamid.test', from: '15555550123', text: { body: 'STATUS' } }] } }] }] }, 200],
+    ['whatsapp events list', 'GET', '/api/notifications/whatsapp/events', undefined, 200],
   ];
   for (const [name, method, path, body, expected] of cases) {
     await t.test(name, async () => {

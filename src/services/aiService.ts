@@ -4,7 +4,9 @@ import type {
   EmailMessage,
   EmailPriority,
   SensitivityMode,
+  SuggestedReplyDraft,
   UserPreferences,
+  WhatsAppWebhookEvent,
 } from '../types/mailbridge';
 
 export interface AnalyzedEmailResponse {
@@ -15,6 +17,66 @@ export interface AnalyzedEmailResponse {
   deadline: string | null;
   deadline_confidence: DeadlineConfidence;
   suggested_action: string;
+  whatsapp_summary?: string;
+  suggested_replies?: SuggestedReplyDraft[];
+}
+
+export function formatEmailForWhatsApp(input: {
+  priority?: EmailPriority | string;
+  senderName: string;
+  subject: string;
+  summary: string;
+  actionRequired?: string;
+  deadline?: string | null;
+}): string {
+  const lines = [
+    `*MailBridge AI · ${(input.priority || 'important').toUpperCase()}*`,
+    `*From:* ${input.senderName || 'Unknown Sender'}`,
+    `*Subject:* ${input.subject || '(No subject)'}`,
+    `*Summary:* ${input.summary}`,
+    `*Action:* ${input.actionRequired || 'Review email.'}`,
+  ];
+  if (input.deadline && input.deadline.trim() && input.deadline.trim().toLowerCase() !== 'null') {
+    lines.push(`*Deadline:* ${input.deadline.trim()}`);
+  }
+  return lines.join('\n');
+}
+
+export function normalizePhoneInput(raw: string): string {
+  const cleaned = raw.replace(/[^\d+]/g, '');
+  if (!cleaned) return '';
+  return cleaned.startsWith('+') ? cleaned : `+${cleaned}`;
+}
+
+export function buildWhatsAppDeepLink(phoneNumber: string, text: string): string {
+  const digits = normalizePhoneInput(phoneNumber).replace(/[^\d]/g, '');
+  const encoded = encodeURIComponent(text);
+  return digits ? `https://wa.me/${digits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+export function downloadMailBridgeVCard(phoneNumber: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = normalizePhoneInput(phoneNumber);
+  const vcard = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'FN:MailBridge AI',
+    'ORG:MailBridge AI Email Assistant',
+    clean ? `TEL;TYPE=CELL:${clean}` : '',
+    'NOTE:MailBridge AI Gmail-to-WhatsApp summary chat',
+    'END:VCARD',
+  ]
+    .filter(Boolean)
+    .join('\r\n');
+  const blob = new Blob([vcard], { type: 'text/vcard;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'MailBridge-AI.vcf';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export async function fetchBackendHealth(): Promise<BackendHealth> {
@@ -54,19 +116,27 @@ export async function analyzeEmailWithGemini(
   return data.analysis;
 }
 
-export async function verifyWhatsAppRecipient(phoneNumber: string): Promise<{
+export async function verifyWhatsAppRecipient(
+  phoneNumber: string,
+  callmebotApiKey?: string
+): Promise<{
   configured: boolean;
+  provider?: 'meta_cloud' | 'callmebot';
   status: 'verified' | 'unconfigured' | 'failed';
   error?: string;
 }> {
   const res = await fetch('/api/notifications/whatsapp/verify', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phoneNumber }),
+    body: JSON.stringify({
+      phoneNumber: normalizePhoneInput(phoneNumber),
+      callmebotApiKey: callmebotApiKey?.trim() || undefined,
+    }),
   });
   const data = await res.json();
   return {
     configured: Boolean(data.configured),
+    provider: data.provider,
     status: data.status || (res.ok ? 'verified' : 'failed'),
     error: data.error,
   };
@@ -78,23 +148,86 @@ export async function sendWhatsAppUrgentAlert(payload: {
   subject: string;
   summary: string;
   actionRequired: string;
-  priority: 'urgent' | 'important';
+  priority: EmailPriority | string;
+  deadline?: string | null;
+  whatsappSummary?: string;
+  callmebotApiKey?: string;
 }): Promise<{
   configured: boolean;
+  provider?: 'meta_cloud' | 'callmebot';
   status: 'sent' | 'unconfigured' | 'failed';
+  formattedMessage?: string;
+  providerMessageId?: string | null;
   error?: string;
 }> {
   const res = await fetch('/api/notifications/whatsapp/send-alert', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      phoneNumber: normalizePhoneInput(payload.phoneNumber),
+      callmebotApiKey: payload.callmebotApiKey?.trim() || undefined,
+    }),
   });
   const data = await res.json();
   return {
     configured: Boolean(data.configured),
+    provider: data.provider,
     status: data.status || (res.ok ? 'sent' : 'failed'),
+    formattedMessage: data.formattedMessage,
+    providerMessageId: data.providerMessageId ?? null,
     error: data.error,
   };
+}
+
+export async function generateAndSendDailyDigest(payload: {
+  emails: Array<{
+    messageId: string;
+    senderName: string;
+    subject: string;
+    priority?: string;
+    summary?: string;
+    actionRequired?: string;
+    deadline?: string | null;
+    snippet?: string;
+  }>;
+  phoneNumber?: string;
+  sendToWhatsApp?: boolean;
+  callmebotApiKey?: string;
+}): Promise<{
+  digest: { headline: string; whatsappDigest: string };
+  whatsapp: {
+    configured: boolean;
+    provider?: 'meta_cloud' | 'callmebot';
+    status: 'sent' | 'unconfigured' | 'failed';
+    formattedMessage?: string;
+    error?: string;
+  } | null;
+}> {
+  const res = await fetch('/api/ai/daily-digest', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...payload,
+      phoneNumber: payload.phoneNumber ? normalizePhoneInput(payload.phoneNumber) : undefined,
+      callmebotApiKey: payload.callmebotApiKey?.trim() || undefined,
+    }),
+  });
+  const data = await res.json();
+  if (!data.digest) {
+    throw new Error(data.error || 'Failed to generate daily WhatsApp digest.');
+  }
+  return {
+    digest: data.digest,
+    whatsapp: data.whatsapp ?? null,
+  };
+}
+
+export async function fetchWhatsAppWebhookEvents(): Promise<WhatsAppWebhookEvent[]> {
+  const res = await fetch('/api/notifications/whatsapp/events');
+  if (!res.ok) return [];
+  const data = (await res.json()) as { events?: WhatsAppWebhookEvent[] };
+  return Array.isArray(data.events) ? data.events : [];
 }
 
 export function isWithinQuietHours(prefs: Pick<UserPreferences, 'quietHoursEnabled' | 'quietHoursStart' | 'quietHoursEnd'>): boolean {

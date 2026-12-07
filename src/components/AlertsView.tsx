@@ -1,25 +1,46 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
+  Check,
   CheckCircle2,
   Code2,
+  Copy,
+  ExternalLink,
   MessageSquare,
+  RefreshCw,
   Send,
   ShieldAlert,
   Smartphone,
 } from 'lucide-react';
-import type { AlertLog, BackendHealth, UserPreferences, WhatsAppConfig } from '../types/mailbridge';
+import { buildWhatsAppDeepLink, fetchWhatsAppWebhookEvents } from '../services/aiService';
+import type {
+  AlertLog,
+  BackendHealth,
+  UserPreferences,
+  WhatsAppConfig,
+  WhatsAppPreviewMessage,
+  WhatsAppWebhookEvent,
+} from '../types/mailbridge';
 
 interface AlertsViewProps {
   backendHealth: BackendHealth | null;
   whatsappConfig: WhatsAppConfig | null;
   preferences: UserPreferences | null;
   alerts: AlertLog[];
+  whatsappPreviewMessages: WhatsAppPreviewMessage[];
+  generatingDigest: boolean;
   onSaveWhatsApp: (phone: string, optIn: boolean) => Promise<{
     configured: boolean;
     status: string;
     error?: string;
   }>;
+  onSendDailyDigest: () => Promise<{
+    headline: string;
+    whatsappDigest: string;
+    status: 'sent' | 'unconfigured' | 'failed' | 'preview';
+    error?: string;
+  }>;
+  onSimulateWhatsAppCommand: (commandText: string) => Promise<void>;
   onTestPushNotification: () => Promise<void>;
   onSendTestWhatsApp: () => Promise<{
     configured: boolean;
@@ -33,7 +54,11 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   whatsappConfig,
   preferences,
   alerts,
+  whatsappPreviewMessages,
+  generatingDigest,
   onSaveWhatsApp,
+  onSendDailyDigest,
+  onSimulateWhatsAppCommand,
   onTestPushNotification,
   onSendTestWhatsApp,
 }) => {
@@ -41,6 +66,34 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const [optIn, setOptIn] = useState(whatsappConfig?.optInGranted ?? false);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cmdInput, setCmdInput] = useState('');
+  const [cmdBusy, setCmdBusy] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [webhookEvents, setWebhookEvents] = useState<WhatsAppWebhookEvent[]>([]);
+
+  const refreshWebhookEvents = async () => {
+    try {
+      const events = await fetchWhatsAppWebhookEvents();
+      setWebhookEvents(events);
+    } catch {
+      // Ignore transient polling failures
+    }
+  };
+
+  useEffect(() => {
+    refreshWebhookEvents();
+  }, []);
+
+  const handleCommand = async (raw: string) => {
+    if (!raw.trim()) return;
+    setCmdBusy(true);
+    try {
+      await onSimulateWhatsAppCommand(raw);
+      setCmdInput('');
+    } finally {
+      setCmdBusy(false);
+    }
+  };
 
   const handleVerifyAndSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -166,26 +219,194 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 <Send className="h-4 w-4" />
                 Send Test WhatsApp Alert
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setStatusFeedback(null);
+                  try {
+                    const res = await onSendDailyDigest();
+                    setStatusFeedback(
+                      res.status === 'sent'
+                        ? 'Daily Gemini WhatsApp digest sent via Meta Cloud API.'
+                        : res.error || 'Daily Gemini WhatsApp digest generated in Preview below.'
+                    );
+                  } catch (err) {
+                    setStatusFeedback(
+                      err instanceof Error ? err.message : 'Unable to generate daily digest.'
+                    );
+                  }
+                }}
+                disabled={busy || generatingDigest}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <MessageSquare className="h-4 w-4" />
+                {generatingDigest ? 'Generating Digest...' : 'Send Daily Digest'}
+              </button>
             </div>
           </form>
 
-          {/* Approved Message Template Preview */}
+          {/* Interactive WhatsApp Chat Preview & Command Tester */}
           <div className="mt-6 border-t border-slate-100 pt-5 dark:border-slate-800">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Approved Notification Format Preview
-            </p>
-            <pre className="mt-2 whitespace-pre-wrap rounded-xl bg-[#F5F7FB] p-4 font-mono text-xs leading-relaxed text-slate-700 dark:bg-slate-950 dark:text-slate-300">
-{`MailBridge AI
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Live WhatsApp Summary Bridge & Interactive Thread
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Real Gemini email summaries & digests appear here—copy, launch in WhatsApp, or test two-way replies.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={refreshWebhookEvents}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Sync Webhook
+              </button>
+            </div>
 
-URGENT EMAIL
+            <div className="mt-3 rounded-2xl border border-emerald-200/70 bg-[#EFEAE2] p-3.5 dark:border-emerald-900/40 dark:bg-slate-950 space-y-2.5 max-h-[340px] overflow-y-auto">
+              {whatsappPreviewMessages.length === 0 ? (
+                <div className="rounded-xl bg-white p-3.5 text-xs text-slate-600 shadow-xs dark:bg-slate-900 dark:text-slate-300">
+                  <p className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    MailBridge AI · Ready
+                  </p>
+                  <p className="mt-1">
+                    Click <strong>Send to WhatsApp</strong> on any analyzed email in Inbox, or click{' '}
+                    <strong>Send Daily Digest</strong> above to preview and deliver your Gemini summary.
+                  </p>
+                </div>
+              ) : (
+                whatsappPreviewMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex ${
+                      msg.direction === 'inbound' ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
+                    <div
+                      className={`max-w-[90%] rounded-xl p-3 text-xs shadow-xs ${
+                        msg.direction === 'inbound'
+                          ? 'bg-[#D9FDD3] text-slate-900 dark:bg-emerald-900/60 dark:text-slate-100'
+                          : 'bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-semibold text-[11px] text-emerald-800 dark:text-emerald-400">
+                          {msg.title}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          {new Date(msg.timestampIso).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <pre className="mt-1.5 whitespace-pre-wrap font-sans text-xs leading-relaxed">
+                        {msg.text}
+                      </pre>
+                      {msg.direction === 'outbound' && (
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
+                          <span className="text-[10px] uppercase tracking-wide text-slate-400">
+                            {msg.status}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(msg.text);
+                                setCopiedId(msg.id);
+                                setTimeout(() => setCopiedId(null), 1500);
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                            >
+                              {copiedId === msg.id ? (
+                                <Check className="h-3 w-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              {copiedId === msg.id ? 'Copied' : 'Copy'}
+                            </button>
+                            <a
+                              href={buildWhatsAppDeepLink(phone, msg.text)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+                            >
+                              Open WhatsApp
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
 
-From: University Administration
-Subject: Examination Timetable Update
-Summary: Your examination timetable has been updated.
-Action: Review the new schedule.
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {(['DIGEST', 'DRAFT', 'STATUS', 'HELP', 'STOP'] as const).map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  disabled={cmdBusy}
+                  onClick={() => handleCommand(chip)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
 
-Open MailBridge AI to view the email.`}
-            </pre>
+            <div className="mt-2 flex gap-2">
+              <input
+                type="text"
+                value={cmdInput}
+                onChange={(e) => setCmdInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleCommand(cmdInput);
+                  }
+                }}
+                placeholder="Simulate a WhatsApp reply (e.g. DIGEST, DRAFT, STATUS, HELP)..."
+                className="flex-1 min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 outline-none focus:border-[#174EA6] dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <button
+                type="button"
+                disabled={cmdBusy || !cmdInput.trim()}
+                onClick={() => handleCommand(cmdInput)}
+                className="min-h-[40px] rounded-xl bg-[#174EA6] px-4 text-xs font-semibold text-white hover:bg-[#133f87] disabled:opacity-50"
+              >
+                {cmdBusy ? '...' : 'Reply'}
+              </button>
+            </div>
+
+            {webhookEvents.length > 0 && (
+              <div className="mt-4 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Recent Meta Webhook Events ({webhookEvents.length})
+                </p>
+                <div className="mt-2 space-y-1.5 max-h-28 overflow-y-auto text-[11px] text-slate-600 dark:text-slate-400">
+                  {webhookEvents.slice(0, 5).map((ev) => (
+                    <div key={ev.id} className="flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        <strong className="uppercase">{ev.kind}</strong> · {ev.fromOrRecipient}:{' '}
+                        {ev.textOrStatus}
+                      </span>
+                      <span className="font-mono shrink-0">
+                        {new Date(ev.receivedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </section>
 
