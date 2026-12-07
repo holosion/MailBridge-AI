@@ -1,0 +1,39 @@
+name: Scheduled background worker
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-background-worker
+  cancel-in-progress: false
+
+jobs:
+  run-worker:
+    if: ${{ vars.ENABLE_BACKGROUND_WORKER == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DIRECT_URL: ${{ secrets.DIRECT_URL }}
+      APP_URL: ${{ vars.APP_URL }}
+      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+      ENCRYPTION_KEYS: ${{ secrets.ENCRYPTION_KEYS }}
+      ENCRYPTION_KEY_CURRENT: ${{ vars.ENCRYPTION_KEY_CURRENT || '1' }}
+      DEMO_MODE: ${{ vars.DEMO_MODE || 'true' }}
+      AI_PROVIDER: ${{ vars.AI_PROVIDER || 'mock' }}
+      WHATSAPP_PROVIDER: ${{ vars.WHATSAPP_PROVIDER || 'mock' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run db:migrate
+      - run: npm run db:generate
+      - run: npm run worker:once
