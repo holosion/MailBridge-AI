@@ -37,11 +37,10 @@ Run the Vite demo locally with `npm run dev:vite`.
 
 Deployment order:
 
-1. Create a Neon database and configure `DATABASE_URL` (pooled) and `DIRECT_URL` (direct).
+1. Create a Neon database and prepare `DATABASE_URL` (pooled) and `DIRECT_URL` (direct).
 2. Import the GitHub repository into Vercel, choose its production URL, and set the required variables from `.env.example`. Keep `DEMO_MODE=true`, `AI_PROVIDER=mock`, and `WHATSAPP_PROVIDER=mock` for the first deployment.
-3. Run `npm run db:migrate` against Neon before deploying the app and worker.
-4. Deploy the Vercel project.
-5. Create the Render Blueprint from [render.yaml](./render.yaml) and set the same database, auth, encryption, and `APP_URL` variables. Its worker uses the paid `starter` plan.
+3. Deploy the Vercel project.
+4. Create the Render Blueprint from [render.yaml](./render.yaml) and set the same database, auth, encryption, and `APP_URL` variables. Its build applies Prisma migrations before the worker starts; its worker uses the paid `starter` plan.
 
 To enable live Gmail summaries, set `DEMO_MODE=false`, configure Google OAuth credentials and the callback URL `<APP_URL>/api/gmail/callback`, then set `AI_PROVIDER=gemini` and provide `GEMINI_API_KEY` in both Vercel and Render. Configure any messaging provider separately. Never commit production secrets or paste them into chat.
 

@@ -3,7 +3,7 @@ services:
     name: mailbridge-background-worker
     runtime: node
     plan: starter
-    buildCommand: npm ci && npm run db:generate
+    buildCommand: npm ci && npm run db:migrate && npm run db:generate
     startCommand: npm run worker
     envVars:
       - key: NODE_ENV
