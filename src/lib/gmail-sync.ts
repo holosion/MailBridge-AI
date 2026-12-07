@@ -6,7 +6,6 @@ import { getConnection, fetchMessage, listRecent, GmailAuthError, NotConnectedEr
 import { DEMO_EMAILS } from "./demo-data.ts";
 import { htmlToText, truncate } from "./sanitize.ts";
 import { summarizeEmail } from "./summarize.ts";
-import { requestNotification } from "./notify.ts";
 
 export const PRIORITY_ORDER: Record<Priority, number> = {
   LOW: 1,
@@ -35,17 +34,15 @@ export interface SyncResult {
  * - Deduplicates against existing email_records (userId, provider, providerMessageId).
  * - Surfaces auth expiry / invalid_grant as NEEDS_REAUTH without crashing.
  * - Automatically summarizes newly ingested emails if autoSyncEnabled is on.
- * - Evaluates priority filtering: sends instant WhatsApp notification if priority >= minPriority,
- *   otherwise leaves for daily digest.
+ * - Queues a WhatsApp notification for every summary when notifications are enabled.
  */
 export async function syncGmailAccount(userId: string, accountId?: string, maxBatch = 15): Promise<SyncResult> {
   const isDemo = env().DEMO_MODE;
   const pref = await prisma.notificationPreference.findUnique({ where: { userId } });
-  const minPriority: Priority = pref?.minPriority ?? "HIGH";
   const autoSummarize = pref?.autoSyncEnabled ?? true;
 
   if (isDemo) {
-    return await syncDemoAccount(userId, autoSummarize, minPriority);
+    return await syncDemoAccount(userId, autoSummarize);
   }
 
   const acct = accountId
@@ -141,28 +138,12 @@ export async function syncGmailAccount(userId: string, accountId?: string, maxBa
         latestCursor = msgTimestamp;
       }
 
-      // Auto-summarize & check priority for instant alert
+      // Auto-summarize; summarizeEmail queues a WhatsApp notification for every
+      // summary when the user has notifications enabled and a verified destination.
       if (autoSummarize) {
         const sum = await summarizeEmail(userId, full.id);
         newSummariesCount++;
-
-        if (isPriorityEligible(sum.priority, minPriority)) {
-          const dest = await prisma.notificationDestination.findFirst({
-            where: { userId, status: "VERIFIED" },
-          });
-          if (dest) {
-            try {
-              await requestNotification(userId, {
-                destinationId: dest.id,
-                kind: "SUMMARY",
-                summaryId: sum.id,
-              });
-              notificationsQueued++;
-            } catch (notifyErr) {
-              log("warn", "auto_notify_failed", { err: notifyErr instanceof Error ? notifyErr.message : "unknown" });
-            }
-          }
-        }
+        notificationsQueued += sum.notificationsQueued ?? 0;
       }
     } catch (msgErr: any) {
       log("warn", "sync_message_fetch_failed", { msgId: item.id, err: msgErr?.message });
@@ -193,7 +174,7 @@ export async function syncGmailAccount(userId: string, accountId?: string, maxBa
 }
 
 /** Demo sync implementation: handles incremental ingestion from synthetic dataset */
-async function syncDemoAccount(userId: string, autoSummarize: boolean, minPriority: Priority): Promise<SyncResult> {
+async function syncDemoAccount(userId: string, autoSummarize: boolean): Promise<SyncResult> {
   let acct = await prisma.connectedEmailAccount.findFirst({
     where: { userId, provider: "gmail" },
   });
@@ -250,24 +231,7 @@ async function syncDemoAccount(userId: string, autoSummarize: boolean, minPriori
       try {
         const sum = await summarizeEmail(userId, d.id);
         newSummariesCount++;
-
-        if (isPriorityEligible(sum.priority, minPriority)) {
-          const dest = await prisma.notificationDestination.findFirst({
-            where: { userId, status: "VERIFIED" },
-          });
-          if (dest) {
-            try {
-              await requestNotification(userId, {
-                destinationId: dest.id,
-                kind: "SUMMARY",
-                summaryId: sum.id,
-              });
-              notificationsQueued++;
-            } catch (e) {
-              log("warn", "demo_auto_notify_skipped", { err: e instanceof Error ? e.message : "unknown" });
-            }
-          }
-        }
+        notificationsQueued += sum.notificationsQueued ?? 0;
       } catch (sumErr) {
         log("warn", "demo_auto_summarize_failed", { msgId: d.id, err: sumErr instanceof Error ? sumErr.message : "unknown" });
       }

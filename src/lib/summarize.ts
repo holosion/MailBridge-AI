@@ -6,6 +6,7 @@ import { DEMO_EMAILS } from "./demo-data.ts";
 import { htmlToText, truncate } from "./sanitize.ts";
 import { assertWithinQuota, recordUsage } from "./usage.ts";
 import { HttpError } from "./errors.ts";
+import { requestNotification } from "./notify.ts";
 
 export async function listEmailsForUser(userId: string): Promise<{ demo: boolean; items: MailListItem[] }> {
   let items: MailListItem[]; const demo = env().DEMO_MODE;
@@ -47,5 +48,25 @@ export async function summarizeEmail(userId: string, messageId: string) {
     create: { userId, emailRecordId: rec.id, promptVersion: PROMPT_VERSION, ...data }, update: data,
   });
   await recordUsage(userId, "summaries");
-  return saved;
+  // Every newly created or refreshed summary is automatically queued for the
+  // user's first verified WhatsApp destination when notifications are enabled.
+  // requestNotification enforces consent, quota, deduplication, and worker delivery.
+  let notificationsQueued = 0;
+  const pref = await prisma.notificationPreference.findUnique({ where: { userId } });
+  if (pref?.notificationsEnabled) {
+    const dest = await prisma.notificationDestination.findFirst({
+      where: { userId, status: "VERIFIED" },
+      orderBy: { verifiedAt: "asc" },
+    });
+    if (dest && await prisma.consentRecord.findFirst({ where: { userId, destinationId: dest.id, revokedAt: null } })) {
+      try {
+        const queued = await requestNotification(userId, { destinationId: dest.id, kind: "SUMMARY", summaryId: saved.id });
+        if (!queued.duplicate) notificationsQueued = 1;
+      } catch (err) {
+        // Summary creation should still succeed if WhatsApp is temporarily unavailable.
+        console.warn("[summary_whatsapp_enqueue_failed]", err instanceof Error ? err.message : "unknown");
+      }
+    }
+  }
+  return { ...saved, notificationsQueued };
 }

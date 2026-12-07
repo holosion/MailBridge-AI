@@ -3,6 +3,7 @@ import {
   Bell,
   Home,
   Inbox,
+  MessageSquare,
   Moon,
   RefreshCw,
   Settings,
@@ -14,6 +15,7 @@ import { AiInsightsView } from './components/AiInsightsView';
 import { AlertsView } from './components/AlertsView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeDashboard } from './components/HomeDashboard';
+import { MailBridgeChatView } from './components/MailBridgeChatView';
 import { MailBridgeLogo } from './components/MailBridgeLogo';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { SettingsView } from './components/SettingsView';
@@ -30,10 +32,17 @@ import {
 } from './lib/firebase';
 import {
   analyzeEmailWithGemini,
+  chatWithMailBridge,
   fetchBackendHealth,
   formatEmailForWhatsApp,
   generateAndSendDailyDigest,
+  getStoredAutoSendScope,
+  getStoredCallMeBotKey,
+  getStoredChatMessages,
   isWithinQuietHours,
+  saveStoredAutoSendScope,
+  saveStoredCallMeBotKey,
+  saveStoredChatMessages,
   sendWhatsAppUrgentAlert,
   triggerBrowserUrgentNotification,
   verifyWhatsAppRecipient,
@@ -58,11 +67,13 @@ import {
 import { fetchRecentGmailMessages, GmailAuthError } from './services/gmailService';
 import type {
   AlertLog,
+  AutoSendScope,
   BackendHealth,
   DeadlineReminder,
   EmailAnalysisExtras,
   EmailInsightRecord,
   EmailMessage,
+  EmailPriority,
   NavTab,
   SensitivityMode,
   UserPreferences,
@@ -96,8 +107,25 @@ function MailBridgeShell() {
   const [sendingWhatsAppId, setSendingWhatsAppId] = useState<string | null>(null);
   const [generatingDigest, setGeneratingDigest] = useState(false);
   const [analysisExtrasMap, setAnalysisExtrasMap] = useState<Record<string, EmailAnalysisExtras>>({});
-  const [whatsappPreviewMessages, setWhatsappPreviewMessages] = useState<WhatsAppPreviewMessage[]>([]);
+  const [whatsappPreviewMessages, setWhatsappPreviewMessages] = useState<WhatsAppPreviewMessage[]>(() =>
+    getStoredChatMessages('demo_user')
+  );
+  const [callmebotApiKey, setCallmebotApiKey] = useState<string>(() =>
+    getStoredCallMeBotKey('demo_user')
+  );
+  const [autoSendScope, setAutoSendScope] = useState<AutoSendScope>(() =>
+    getStoredAutoSendScope('demo_user')
+  );
   const [darkMode, setDarkMode] = useState(false);
+
+  const activeStorageUid = authUser && !isDemoMode ? authUser.uid : 'demo_user';
+  const defaultWhatsAppPhone = backendHealth?.defaultWhatsAppPhone || '+256772946768';
+  const effectiveWhatsAppPhone = whatsappConfig?.phoneNumber?.trim() || defaultWhatsAppPhone;
+  const hasAutoDeliveryApi = Boolean(
+    backendHealth?.whatsappConfigured ||
+      backendHealth?.callmebotConfigured ||
+      callmebotApiKey.trim()
+  );
 
   // Track messageIds already alerted in current session to prevent duplicate dispatches
   const alertedMessageIdsRef = useRef<Set<string>>(new Set());
@@ -105,6 +133,16 @@ function MailBridgeShell() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    setCallmebotApiKey(getStoredCallMeBotKey(activeStorageUid));
+    setAutoSendScope(getStoredAutoSendScope(activeStorageUid));
+    setWhatsappPreviewMessages(getStoredChatMessages(activeStorageUid));
+  }, [activeStorageUid]);
+
+  useEffect(() => {
+    saveStoredChatMessages(activeStorageUid, whatsappPreviewMessages);
+  }, [activeStorageUid, whatsappPreviewMessages]);
 
   useEffect(() => {
     testFirestoreConnection();
@@ -125,8 +163,19 @@ function MailBridgeShell() {
           ensureWhatsAppConfig(user.uid),
         ]);
         setProfile(prof);
-        setPreferences(prefs);
-        setWhatsappConfig(wa);
+        setPreferences({
+          ...prefs,
+          whatsappAlertsEnabled: prefs.whatsappAlertsEnabled || Boolean(wa.phoneNumber),
+        });
+        setWhatsappConfig(
+          wa.phoneNumber
+            ? wa
+            : {
+                ...wa,
+                phoneNumber: defaultWhatsAppPhone,
+                optInGranted: true,
+              }
+        );
         setDarkMode(Boolean(prof.darkMode));
       } else {
         setProfile(null);
@@ -244,15 +293,15 @@ function MailBridgeShell() {
       quietHoursStart: '22:00',
       quietHoursEnd: '07:00',
       pushAlertsEnabled: true,
-      whatsappAlertsEnabled: false,
+      whatsappAlertsEnabled: true,
     });
     setWhatsappConfig({
       uid: 'demo_user',
-      phoneNumber: '',
+      phoneNumber: defaultWhatsAppPhone,
       verified: false,
-      verificationStatus: 'unconfigured',
-      optInGranted: false,
-      lastTestStatus: 'Demo mode',
+      verificationStatus: 'pending_verification',
+      optInGranted: true,
+      lastTestStatus: 'Ready for Self-Chat (+256772946768)',
     });
   };
 
@@ -269,7 +318,7 @@ function MailBridgeShell() {
 
   const appendWhatsAppPreview = (entry: Omit<WhatsAppPreviewMessage, 'id' | 'timestampIso'>) => {
     setWhatsappPreviewMessages((prev) => [
-      ...prev.slice(-29),
+      ...prev.slice(-49),
       {
         ...entry,
         id: `wa_msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -278,22 +327,57 @@ function MailBridgeShell() {
     ]);
   };
 
-  const dispatchUrgentNotifications = async (
+  const dispatchEmailNotifications = async (
     email: EmailMessage,
     summary: string,
     actionRequired: string,
-    priority: 'urgent' | 'important',
+    priority: EmailPriority,
     deadline?: string | null,
     whatsappSummary?: string
   ) => {
-    if (priority !== 'urgent') return;
+    const formattedText =
+      whatsappSummary ||
+      formatEmailForWhatsApp({
+        priority,
+        senderName: email.senderName,
+        subject: email.subject,
+        summary,
+        actionRequired,
+        deadline,
+      });
+
+    // Always stream analyzed summaries into MailBridge Chat (deduped per messageId)
+    setWhatsappPreviewMessages((prev) => {
+      const nextEntry: WhatsAppPreviewMessage = {
+        id: `wa_msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        direction: 'outbound',
+        title: `${email.senderName}: ${email.subject}`,
+        text: formattedText,
+        whatsappText: formattedText,
+        status: hasAutoDeliveryApi ? 'queued' : 'self-chat ready',
+        timestampIso: new Date().toISOString(),
+        messageId: email.messageId,
+        priority,
+      };
+      const filtered = prev.filter((m) => m.messageId !== email.messageId);
+      return [...filtered.slice(-49), nextEntry];
+    });
+
+    const isUrgent = priority === 'urgent';
+    const shouldAutoWhatsApp =
+      Boolean(preferences?.whatsappAlertsEnabled) &&
+      Boolean(whatsappConfig?.optInGranted) &&
+      (isUrgent || autoSendScope === 'all');
+
     if (alertedMessageIdsRef.current.has(email.messageId)) return;
-    alertedMessageIdsRef.current.add(email.messageId);
+    if (isUrgent || shouldAutoWhatsApp) {
+      alertedMessageIdsRef.current.add(email.messageId);
+    }
 
     const quiet = preferences ? isWithinQuietHours(preferences) : false;
 
-    // 1. Mobile / Web Push Notification
-    if (preferences?.pushAlertsEnabled) {
+    // 1. Mobile / Web Push Notification (urgent only)
+    if (isUrgent && preferences?.pushAlertsEnabled) {
       const pushStatus = quiet
         ? 'skipped_quiet_hours'
         : await triggerBrowserUrgentNotification(
@@ -317,24 +401,23 @@ function MailBridgeShell() {
       });
     }
 
-    // 2. WhatsApp Cloud API Notification (if opted in & phone provided)
-    if (
-      preferences?.whatsappAlertsEnabled &&
-      whatsappConfig?.optInGranted &&
-      whatsappConfig.phoneNumber
-    ) {
-      const formattedText =
-        whatsappSummary ||
-        formatEmailForWhatsApp({
-          priority: 'urgent',
-          senderName: email.senderName,
-          subject: email.subject,
-          summary,
-          actionRequired,
-          deadline,
+    // 2. Live WhatsApp API Delivery (when Meta Cloud or CallMeBot key is configured)
+    if (shouldAutoWhatsApp && hasAutoDeliveryApi && effectiveWhatsAppPhone) {
+      const alertPriority = priority === 'urgent' ? 'urgent' : 'important';
+      if (quiet && !isUrgent) {
+        await persistAlertEntry({
+          messageId: email.messageId,
+          channel: 'whatsapp',
+          priority: alertPriority,
+          title: `${email.senderName}: ${email.subject}`,
+          body: formattedText,
+          status: 'skipped_quiet_hours',
+          errorDetail: 'Deferred during quiet hours.',
         });
+        return;
+      }
 
-      if (quiet) {
+      if (quiet && isUrgent) {
         await persistAlertEntry({
           messageId: email.messageId,
           channel: 'whatsapp',
@@ -348,28 +431,27 @@ function MailBridgeShell() {
       }
 
       const waRes = await sendWhatsAppUrgentAlert({
-        phoneNumber: whatsappConfig.phoneNumber,
+        phoneNumber: effectiveWhatsAppPhone,
         senderName: email.senderName,
         subject: email.subject,
         summary,
         actionRequired,
-        priority: 'urgent',
+        priority,
         deadline,
         whatsappSummary: formattedText,
+        callmebotApiKey,
       });
 
-      appendWhatsAppPreview({
-        direction: 'outbound',
-        title: `${email.senderName}: ${email.subject}`,
-        text: waRes.formattedMessage || formattedText,
-        status: waRes.status,
-        messageId: email.messageId,
-      });
+      setWhatsappPreviewMessages((prev) =>
+        prev.map((m) =>
+          m.messageId === email.messageId ? { ...m, status: waRes.status } : m
+        )
+      );
 
       await persistAlertEntry({
         messageId: email.messageId,
         channel: 'whatsapp',
-        priority: 'urgent',
+        priority: alertPriority,
         title: `${email.senderName}: ${email.subject}`,
         body: formattedText,
         status: waRes.status,
@@ -433,16 +515,14 @@ function MailBridgeShell() {
         ]);
       }
 
-      if (analysis.priority === 'urgent') {
-        await dispatchUrgentNotifications(
-          email,
-          analysis.summary,
-          analysis.action_required,
-          'urgent',
-          analysis.deadline,
-          whatsappSummary
-        );
-      }
+      await dispatchEmailNotifications(
+        email,
+        analysis.summary,
+        analysis.action_required,
+        analysis.priority,
+        analysis.deadline,
+        whatsappSummary
+      );
     } catch (err) {
       setEmailError(err instanceof Error ? err.message : 'Gemini analysis failed.');
     } finally {
@@ -472,23 +552,7 @@ function MailBridgeShell() {
           deadline: insight.deadline,
         });
 
-      const phone = whatsappConfig?.phoneNumber?.trim() || '';
-      if (!phone) {
-        appendWhatsAppPreview({
-          direction: 'outbound',
-          title: `${email.senderName}: ${email.subject}`,
-          text: formattedText,
-          status: 'preview',
-          messageId: email.messageId,
-        });
-        return {
-          formattedText,
-          configured: Boolean(backendHealth?.whatsappConfigured),
-          status: 'preview',
-          error: 'No WhatsApp number saved yet—previewed below and ready to copy or open in WhatsApp.',
-        };
-      }
-
+      const phone = effectiveWhatsAppPhone;
       const res = await sendWhatsAppUrgentAlert({
         phoneNumber: phone,
         senderName: email.senderName,
@@ -498,14 +562,17 @@ function MailBridgeShell() {
         priority: insight.priority,
         deadline: insight.deadline,
         whatsappSummary: formattedText,
+        callmebotApiKey,
       });
 
       appendWhatsAppPreview({
         direction: 'outbound',
         title: `${email.senderName}: ${email.subject}`,
         text: res.formattedMessage || formattedText,
-        status: res.status,
+        whatsappText: res.formattedMessage || formattedText,
+        status: res.status === 'unconfigured' ? 'self-chat ready' : res.status,
         messageId: email.messageId,
+        priority: insight.priority,
       });
 
       await persistAlertEntry({
@@ -556,11 +623,12 @@ function MailBridgeShell() {
         throw new Error('No emails available to summarize into a WhatsApp digest.');
       }
 
-      const phone = whatsappConfig?.phoneNumber?.trim() || '';
+      const phone = effectiveWhatsAppPhone;
       const result = await generateAndSendDailyDigest({
         emails: sourceItems,
         phoneNumber: phone,
-        sendToWhatsApp: Boolean(sendLive && phone),
+        sendToWhatsApp: Boolean(sendLive && phone && hasAutoDeliveryApi),
+        callmebotApiKey,
       });
 
       const waStatus = result.whatsapp?.status ?? 'unconfigured';
@@ -568,11 +636,12 @@ function MailBridgeShell() {
         direction: 'outbound',
         title: result.digest.headline,
         text: result.digest.whatsappDigest,
-        status: result.whatsapp ? waStatus : 'preview',
+        whatsappText: result.digest.whatsappDigest,
+        status: result.whatsapp ? waStatus : 'self-chat ready',
         messageId: 'daily_digest',
       });
 
-      if (phone) {
+      if (result.whatsapp && phone) {
         await persistAlertEntry({
           messageId: 'daily_digest',
           channel: 'whatsapp',
@@ -705,6 +774,142 @@ function MailBridgeShell() {
     });
   };
 
+  const handleSendChatMessage = async (rawText: string, sendToWhatsApp: boolean) => {
+    const text = rawText.trim();
+    if (!text) return;
+    const upper = text.toUpperCase();
+    if (['HELP', 'DIGEST', 'DRAFT', 'STATUS', 'STOP'].includes(upper)) {
+      await handleSimulateWhatsAppCommand(upper);
+      return;
+    }
+
+    appendWhatsAppPreview({
+      direction: 'inbound',
+      title: 'You',
+      text,
+      status: 'sent',
+    });
+
+    const inboxContext = emails.slice(0, 20).map((e) => {
+      const ins = insightsMap[e.messageId];
+      return {
+        messageId: e.messageId,
+        senderName: e.senderName,
+        senderEmail: e.senderEmail,
+        subject: e.subject,
+        snippet: e.snippet,
+        isUnread: e.isUnread,
+        priority: ins?.priority,
+        summary: ins?.summary,
+        actionRequired: ins?.actionRequired,
+        deadline: ins?.deadline || null,
+      };
+    });
+
+    const recentHistory = whatsappPreviewMessages.slice(-8).map((m) => ({
+      role: (m.direction === 'inbound' ? 'user' : 'assistant') as 'user' | 'assistant',
+      text: m.text,
+    }));
+
+    const chatRes = await chatWithMailBridge({
+      message: text,
+      history: recentHistory,
+      emails: inboxContext,
+      phoneNumber: effectiveWhatsAppPhone,
+      sendToWhatsApp: Boolean(sendToWhatsApp && hasAutoDeliveryApi),
+      callmebotApiKey,
+    });
+
+    appendWhatsAppPreview({
+      direction: 'outbound',
+      title: 'MailBridge AI',
+      text: chatRes.reply,
+      whatsappText: chatRes.whatsappText || chatRes.reply,
+      status: chatRes.whatsapp ? chatRes.whatsapp.status : 'self-chat ready',
+      messageId: chatRes.referencedMessageIds[0],
+    });
+
+    if (chatRes.whatsapp) {
+      await persistAlertEntry({
+        messageId: chatRes.referencedMessageIds[0] || 'chat_dispatch',
+        channel: 'whatsapp',
+        priority: 'important',
+        title: 'MailBridge Chat WhatsApp Dispatch',
+        body: chatRes.whatsapp.formattedMessage.slice(0, 680),
+        status: chatRes.whatsapp.status === 'verified' ? 'sent' : chatRes.whatsapp.status,
+        errorDetail: chatRes.whatsapp.error || '',
+      });
+    }
+  };
+
+  const handleSendDirectToWhatsApp = async (
+    text: string,
+    title: string,
+    messageId?: string
+  ) => {
+    const res = await sendWhatsAppUrgentAlert({
+      phoneNumber: effectiveWhatsAppPhone,
+      senderName: 'MailBridge AI',
+      subject: title,
+      summary: text,
+      actionRequired: '',
+      priority: 'important',
+      whatsappSummary: text,
+      callmebotApiKey,
+    });
+
+    await persistAlertEntry({
+      messageId: messageId || `direct_${Date.now()}`,
+      channel: 'whatsapp',
+      priority: 'important',
+      title,
+      body: text.slice(0, 680),
+      status: res.status,
+      errorDetail: res.error || '',
+    });
+
+    return {
+      status: res.status,
+      error: res.error,
+    };
+  };
+
+  const handlePushSummariesToChat = async () => {
+    if (insights.length === 0) {
+      await handleAnalyzeUnprocessed();
+      return;
+    }
+    setWhatsappPreviewMessages((prev) => {
+      const existingIds = new Set(prev.map((m) => m.messageId).filter(Boolean));
+      const additions: WhatsAppPreviewMessage[] = [];
+      for (const item of insights.slice(0, 10)) {
+        if (existingIds.has(item.messageId)) continue;
+        const formatted =
+          analysisExtrasMap[item.messageId]?.whatsappSummary ||
+          formatEmailForWhatsApp({
+            priority: item.priority,
+            senderName: item.senderName,
+            subject: item.subject,
+            summary: item.summary,
+            actionRequired: item.actionRequired,
+            deadline: item.deadline,
+          });
+        additions.push({
+          id: `wa_sync_${item.messageId}_${Date.now()}`,
+          direction: 'outbound',
+          title: `${item.senderName}: ${item.subject}`,
+          text: formatted,
+          whatsappText: formatted,
+          status: hasAutoDeliveryApi ? 'ready' : 'self-chat ready',
+          timestampIso: new Date().toISOString(),
+          messageId: item.messageId,
+          priority: item.priority,
+        });
+      }
+      return [...prev, ...additions].slice(-50);
+    });
+  };
+
   const handleAnalyzeUnprocessed = async () => {
     const queue = emails.filter((e) => !insightsMap[e.messageId]).slice(0, 5);
     if (queue.length === 0) return;
@@ -718,7 +923,8 @@ function MailBridgeShell() {
     }
   };
 
-  const handleSaveWhatsApp = async (phone: string, optIn: boolean) => {
+  const handleSaveWhatsApp = async (phone: string, optIn: boolean, botKeyOverride?: string) => {
+    const activeBotKey = botKeyOverride !== undefined ? botKeyOverride : callmebotApiKey;
     if (!optIn) {
       const nextCfg: Omit<WhatsAppConfig, 'uid' | 'updatedAt'> = {
         phoneNumber: phone.trim(),
@@ -731,10 +937,10 @@ function MailBridgeShell() {
         await saveWhatsAppConfig(authUser.uid, nextCfg);
       }
       setWhatsappConfig({ uid: authUser?.uid || 'demo_user', ...nextCfg });
-      return { configured: Boolean(backendHealth?.whatsappConfigured), status: 'disabled' };
+      return { configured: hasAutoDeliveryApi, status: 'disabled' };
     }
 
-    const res = await verifyWhatsAppRecipient(phone);
+    const res = await verifyWhatsAppRecipient(phone, activeBotKey);
     const nextCfg: Omit<WhatsAppConfig, 'uid' | 'updatedAt'> = {
       phoneNumber: phone.trim(),
       verified: res.status === 'verified',
@@ -815,7 +1021,8 @@ function MailBridgeShell() {
         isAuthenticated={Boolean(authUser)}
         userEmail={authUser?.email ?? null}
         gmailConnected={Boolean(gmailToken)}
-        whatsappConfiguredOnServer={Boolean(backendHealth?.whatsappConfigured)}
+        whatsappConfiguredOnServer={hasAutoDeliveryApi}
+        defaultWhatsAppPhone={defaultWhatsAppPhone}
         onGoogleSignIn={handleGoogleSignIn}
         onConnectGmail={handleConnectGmail}
         onEnterDemoMode={handleEnterDemoMode}
@@ -828,6 +1035,7 @@ function MailBridgeShell() {
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = [
     { id: 'home', label: 'Home', icon: <Home className="h-5 w-5" /> },
     { id: 'inbox', label: 'Inbox', icon: <Inbox className="h-5 w-5" /> },
+    { id: 'chat', label: 'Chat', icon: <MessageSquare className="h-5 w-5" /> },
     { id: 'insights', label: 'AI Insights', icon: <Sparkles className="h-5 w-5" /> },
     { id: 'alerts', label: 'Alerts', icon: <Bell className="h-5 w-5" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="h-5 w-5" /> },
@@ -897,7 +1105,11 @@ function MailBridgeShell() {
           </div>
 
           <div className="hidden lg:block text-sm font-semibold text-slate-800 dark:text-slate-200 capitalize">
-            {activeTab === 'insights' ? 'AI Insights & Deadlines' : activeTab}
+            {activeTab === 'insights'
+              ? 'AI Insights & Deadlines'
+              : activeTab === 'chat'
+                ? 'MailBridge Chat & WhatsApp Bridge'
+                : activeTab}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -930,7 +1142,7 @@ function MailBridgeShell() {
               alerts={alerts}
               analyzingBatch={analyzingBatch}
               generatingDigest={generatingDigest}
-              whatsappPhone={whatsappConfig?.phoneNumber || ''}
+              whatsappPhone={effectiveWhatsAppPhone}
               onNavigate={setActiveTab}
               onSelectEmail={(msgId) => {
                 setSelectedMessageId(msgId);
@@ -950,7 +1162,7 @@ function MailBridgeShell() {
               emails={emails}
               insightsMap={insightsMap}
               analysisExtrasMap={analysisExtrasMap}
-              whatsappPhone={whatsappConfig?.phoneNumber || ''}
+              whatsappPhone={effectiveWhatsAppPhone}
               selectedMessageId={selectedMessageId}
               loadingEmails={loadingEmails}
               emailError={emailError}
@@ -962,7 +1174,58 @@ function MailBridgeShell() {
               onAnalyzeEmail={handleAnalyzeSingleEmail}
               onAnalyzeCustomEmail={handleAnalyzeCustomEmail}
               onSendToWhatsApp={handleSendEmailSummaryToWhatsApp}
+              onOpenInChat={(email, insight) => {
+                const formatted =
+                  analysisExtrasMap[email.messageId]?.whatsappSummary ||
+                  formatEmailForWhatsApp({
+                    priority: insight.priority,
+                    senderName: email.senderName,
+                    subject: email.subject,
+                    summary: insight.summary,
+                    actionRequired: insight.actionRequired,
+                    deadline: insight.deadline,
+                  });
+                setWhatsappPreviewMessages((prev) => {
+                  const nextEntry: WhatsAppPreviewMessage = {
+                    id: `wa_msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                    direction: 'outbound',
+                    title: `${email.senderName}: ${email.subject}`,
+                    text: formatted,
+                    whatsappText: formatted,
+                    status: hasAutoDeliveryApi ? 'ready' : 'self-chat ready',
+                    timestampIso: new Date().toISOString(),
+                    messageId: email.messageId,
+                    priority: insight.priority,
+                  };
+                  const filtered = prev.filter((m) => m.messageId !== email.messageId);
+                  return [...filtered.slice(-49), nextEntry];
+                });
+                setActiveTab('chat');
+              }}
               onGrantConsent={handleGrantConsent}
+            />
+          )}
+
+          {activeTab === 'chat' && (
+            <MailBridgeChatView
+              backendHealth={backendHealth}
+              whatsappPhone={effectiveWhatsAppPhone}
+              hasAutoDeliveryApi={hasAutoDeliveryApi}
+              emails={emails}
+              insights={insights}
+              messages={whatsappPreviewMessages}
+              analyzingBatch={analyzingBatch}
+              generatingDigest={generatingDigest}
+              onSendChatMessage={handleSendChatMessage}
+              onSendDirectToWhatsApp={handleSendDirectToWhatsApp}
+              onPushSummariesToChat={handlePushSummariesToChat}
+              onSendDailyDigest={() => handleGenerateDailyDigest(true)}
+              onClearChat={() => setWhatsappPreviewMessages([])}
+              onOpenEmail={(msgId) => {
+                setSelectedMessageId(msgId);
+                setActiveTab('inbox');
+              }}
+              onNavigateToAlerts={() => setActiveTab('alerts')}
             />
           )}
 
@@ -1025,6 +1288,17 @@ function MailBridgeShell() {
               alerts={alerts}
               whatsappPreviewMessages={whatsappPreviewMessages}
               generatingDigest={generatingDigest}
+              callmebotApiKey={callmebotApiKey}
+              autoSendScope={autoSendScope}
+              onSaveCallMeBotKey={(key) => {
+                setCallmebotApiKey(key);
+                saveStoredCallMeBotKey(activeStorageUid, key);
+              }}
+              onChangeAutoSendScope={(scope) => {
+                setAutoSendScope(scope);
+                saveStoredAutoSendScope(activeStorageUid, scope);
+              }}
+              onOpenChatTab={() => setActiveTab('chat')}
               onSaveWhatsApp={handleSaveWhatsApp}
               onSendDailyDigest={() => handleGenerateDailyDigest(true)}
               onSimulateWhatsAppCommand={handleSimulateWhatsAppCommand}
@@ -1056,12 +1330,13 @@ function MailBridgeShell() {
               }}
               onSendTestWhatsApp={async () => {
                 const res = await sendWhatsAppUrgentAlert({
-                  phoneNumber: whatsappConfig?.phoneNumber || '',
+                  phoneNumber: effectiveWhatsAppPhone,
                   senderName: 'MailBridge AI Verification',
                   subject: 'Urgent Alert Channel Test',
-                  summary: 'Your WhatsApp urgent email alert channel is active.',
+                  summary: 'Your WhatsApp email summary channel is active.',
                   actionRequired: 'No action required — test notification.',
                   priority: 'urgent',
+                  callmebotApiKey,
                 });
                 const logEntry: Omit<AlertLog, 'id' | 'uid' | 'createdAt'> = {
                   messageId: 'test_wa_alert',
@@ -1091,6 +1366,11 @@ function MailBridgeShell() {
               preferences={preferences}
               isDemoMode={isDemoMode}
               darkMode={darkMode}
+              autoSendScope={autoSendScope}
+              onChangeAutoSendScope={(scope) => {
+                setAutoSendScope(scope);
+                saveStoredAutoSendScope(activeStorageUid, scope);
+              }}
               onToggleDarkMode={handleToggleDarkMode}
               onToggleAiConsent={async (granted) => {
                 if (authUser && !isDemoMode) {
@@ -1136,10 +1416,10 @@ function MailBridgeShell() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation (5 Tabs: Home | Inbox | AI Insights | Alerts | Settings) */}
+      {/* Mobile Fixed Bottom Navigation (6 Tabs: Home | Inbox | Chat | AI Insights | Alerts | Settings) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 h-16 border-t border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-6 h-16 border-t border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 lg:hidden"
       >
         {navItems.map((item) => {
           const active = activeTab === item.id;

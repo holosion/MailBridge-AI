@@ -15,5 +15,28 @@ const anthropic = (): AiProvider => ({
   },
 });
 
-export const getAiProvider = (): AiProvider => (env().AI_PROVIDER === "anthropic" ? anthropic() : mockProvider());
+const gemini = (): AiProvider => ({
+  name: "gemini", model: env().GEMINI_MODEL,
+  async complete(system, user) {
+    const e = env();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(e.GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(e.GEMINI_API_KEY!)}`;
+    const res = await fetch(url, {
+      method: "POST", signal: AbortSignal.timeout(45_000),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: user }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+      }),
+    });
+    if (!res.ok) throw new Error(`Gemini provider HTTP ${res.status}`);
+    const data = await res.json() as any;
+    return data?.candidates?.[0]?.content?.parts?.map((part: any) => part.text ?? "").join("") ?? "";
+  },
+});
+
+export const getAiProvider = (): AiProvider => {
+  const provider = env().AI_PROVIDER;
+  return provider === "anthropic" ? anthropic() : provider === "gemini" ? gemini() : mockProvider();
+};
 export const generateSummary = (input: AiInput) => run(input, getAiProvider());

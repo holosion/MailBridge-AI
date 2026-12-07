@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Moon, Shield, Sun, Trash2, Unplug } from 'lucide-react';
 import {
   FOCUS_CATEGORY_OPTIONS,
+  type AutoSendScope,
   type SensitivityMode,
   type UserPreferences,
   type UserProfile,
@@ -12,6 +13,8 @@ interface SettingsViewProps {
   preferences: UserPreferences | null;
   isDemoMode: boolean;
   darkMode: boolean;
+  autoSendScope: AutoSendScope;
+  onChangeAutoSendScope: (scope: AutoSendScope) => void;
   onToggleDarkMode: (next: boolean) => void;
   onToggleAiConsent: (granted: boolean) => Promise<void>;
   onSavePreferences: (prefs: Omit<UserPreferences, 'uid' | 'updatedAt'>) => Promise<void>;
@@ -25,6 +28,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   preferences,
   isDemoMode,
   darkMode,
+  autoSendScope,
+  onChangeAutoSendScope,
   onToggleDarkMode,
   onToggleAiConsent,
   onSavePreferences,
@@ -49,6 +54,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [whatsappEnabled, setWhatsappEnabled] = useState(
     preferences?.whatsappAlertsEnabled ?? false
   );
+
+  useEffect(() => {
+    if (!preferences) return;
+    setFocusCategories(preferences.focusCategories);
+    setPrioritySenders(preferences.prioritySenders);
+    setSensitivity(preferences.sensitivity);
+    setQuietEnabled(preferences.quietHoursEnabled);
+    setQuietStart(preferences.quietHoursStart);
+    setQuietEnd(preferences.quietHoursEnd);
+    setPushEnabled(preferences.pushAlertsEnabled);
+    setWhatsappEnabled(preferences.whatsappAlertsEnabled);
+  }, [preferences]);
 
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
@@ -299,8 +316,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChange={(e) => setWhatsappEnabled(e.target.checked)}
               className="h-4 w-4 rounded accent-[#174EA6]"
             />
-            <span>WhatsApp Urgent Alerts</span>
+            <span>WhatsApp Summaries &amp; Alerts</span>
           </label>
+          <div className="flex items-center gap-2">
+            <span className="text-slate-500 dark:text-slate-400">Scope:</span>
+            <select
+              value={autoSendScope}
+              onChange={(e) => onChangeAutoSendScope(e.target.value as AutoSendScope)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            >
+              <option value="all">All Analyzed Emails</option>
+              <option value="urgent_only">Urgent Emails Only</option>
+            </select>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-4 pt-2">

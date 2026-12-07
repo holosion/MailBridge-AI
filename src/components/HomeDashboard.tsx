@@ -165,6 +165,14 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               )}
               <button
                 type="button"
+                onClick={() => onNavigate('chat')}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <MessageSquare className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                MailBridge Chat
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate('inbox')}
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
               >
@@ -203,12 +211,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                   {copiedDigest ? 'Copied' : 'Copy Text'}
                 </button>
                 <a
-                  href={buildWhatsAppDeepLink(whatsappPhone, digestResult.whatsappDigest)}
+                  href={buildWhatsAppDeepLink(
+                    whatsappPhone || '+256772946768',
+                    digestResult.whatsappDigest
+                  )}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
-                  Open in WhatsApp
+                  Text Myself on WhatsApp
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               </div>

@@ -12,9 +12,14 @@ import {
   ShieldAlert,
   Smartphone,
 } from 'lucide-react';
-import { buildWhatsAppDeepLink, fetchWhatsAppWebhookEvents } from '../services/aiService';
+import {
+  buildWhatsAppDeepLink,
+  downloadMailBridgeVCard,
+  fetchWhatsAppWebhookEvents,
+} from '../services/aiService';
 import type {
   AlertLog,
+  AutoSendScope,
   BackendHealth,
   UserPreferences,
   WhatsAppConfig,
@@ -29,7 +34,12 @@ interface AlertsViewProps {
   alerts: AlertLog[];
   whatsappPreviewMessages: WhatsAppPreviewMessage[];
   generatingDigest: boolean;
-  onSaveWhatsApp: (phone: string, optIn: boolean) => Promise<{
+  callmebotApiKey: string;
+  autoSendScope: AutoSendScope;
+  onSaveCallMeBotKey: (apiKey: string) => void;
+  onChangeAutoSendScope: (scope: AutoSendScope) => void;
+  onOpenChatTab: () => void;
+  onSaveWhatsApp: (phone: string, optIn: boolean, callmebotKey?: string) => Promise<{
     configured: boolean;
     status: string;
     error?: string;
@@ -56,20 +66,40 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   alerts,
   whatsappPreviewMessages,
   generatingDigest,
+  callmebotApiKey,
+  autoSendScope,
+  onSaveCallMeBotKey,
+  onChangeAutoSendScope,
+  onOpenChatTab,
   onSaveWhatsApp,
   onSendDailyDigest,
   onSimulateWhatsAppCommand,
   onTestPushNotification,
   onSendTestWhatsApp,
 }) => {
-  const [phone, setPhone] = useState(whatsappConfig?.phoneNumber ?? '');
-  const [optIn, setOptIn] = useState(whatsappConfig?.optInGranted ?? false);
+  const defaultPhone = backendHealth?.defaultWhatsAppPhone || '+256772946768';
+  const [phone, setPhone] = useState(whatsappConfig?.phoneNumber || defaultPhone);
+  const [optIn, setOptIn] = useState(whatsappConfig?.optInGranted ?? true);
+  const [botKeyDraft, setBotKeyDraft] = useState(callmebotApiKey);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cmdInput, setCmdInput] = useState('');
   const [cmdBusy, setCmdBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [webhookEvents, setWebhookEvents] = useState<WhatsAppWebhookEvent[]>([]);
+
+  useEffect(() => {
+    setPhone(whatsappConfig?.phoneNumber || backendHealth?.defaultWhatsAppPhone || '+256772946768');
+    setOptIn(whatsappConfig?.optInGranted ?? true);
+  }, [whatsappConfig?.phoneNumber, whatsappConfig?.optInGranted, backendHealth?.defaultWhatsAppPhone]);
+
+  useEffect(() => {
+    setBotKeyDraft(callmebotApiKey);
+  }, [callmebotApiKey]);
+
+  const hasAutoApi = Boolean(
+    backendHealth?.whatsappConfigured || backendHealth?.callmebotConfigured || botKeyDraft.trim()
+  );
 
   const refreshWebhookEvents = async () => {
     try {
@@ -100,12 +130,16 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
     setBusy(true);
     setStatusFeedback(null);
     try {
-      const res = await onSaveWhatsApp(phone, optIn);
+      onSaveCallMeBotKey(botKeyDraft);
+      const res = await onSaveWhatsApp(phone, optIn, botKeyDraft);
       setStatusFeedback(
         res.status === 'verified'
-          ? 'Phone number verified through Meta WhatsApp Business Cloud API.'
-          : res.error ||
-              'Preferences saved. Official WhatsApp delivery requires backend Meta Cloud API credentials.'
+          ? 'Phone number verified and ready for live WhatsApp delivery.'
+          : res.status === 'disabled'
+            ? 'Automatic WhatsApp alerts paused. Self-Chat and MailBridge Chat remain active.'
+            : `Saved ${phone} for MailBridge Chat & Self-Chat. ${
+                hasAutoApi ? res.error || '' : 'Add a CallMeBot key below or use 1-click Self-Chat.'
+              }`
       );
     } finally {
       setBusy(false);
@@ -116,11 +150,13 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
     setBusy(true);
     setStatusFeedback(null);
     try {
+      onSaveCallMeBotKey(botKeyDraft);
       const res = await onSendTestWhatsApp();
       setStatusFeedback(
         res.status === 'sent'
-          ? 'Test urgent alert delivered via Meta WhatsApp Business Cloud API.'
-          : res.error || 'WhatsApp delivery did not execute because credentials are not configured.'
+          ? 'Test email alert delivered to your WhatsApp!'
+          : res.error ||
+              'Automatic API key is not set—use "Text Myself Test on WhatsApp" below for instant Self-Chat.'
       );
     } finally {
       setBusy(false);
@@ -145,42 +181,100 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             </div>
             <span
               className={`text-xs font-semibold whitespace-nowrap ${
-                backendHealth?.whatsappConfigured
+                hasAutoApi
                   ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-amber-600 dark:text-amber-400'
+                  : 'text-[#174EA6] dark:text-[#00BCD4]'
               }`}
             >
-              {backendHealth?.whatsappConfigured ? 'API Configured' : 'API Unconfigured'}
+              {backendHealth?.whatsappConfigured
+                ? 'Meta Cloud Active'
+                : botKeyDraft.trim() || backendHealth?.callmebotConfigured
+                  ? 'CallMeBot Active'
+                  : 'Self-Chat Ready'}
             </span>
           </div>
 
-          {!backendHealth?.whatsappConfigured && (
-            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs leading-relaxed text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-              <div className="flex items-center gap-2 font-semibold">
-                <ShieldAlert className="h-4 w-4 shrink-0" />
-                <span>Meta Cloud API Credentials Required</span>
+          {!hasAutoApi && (
+            <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs leading-relaxed text-emerald-950 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                  Self-Chat Mode Active · Optional Background Auto-Send
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenChatTab}
+                  className="font-semibold underline hover:opacity-80"
+                >
+                  Open MailBridge Chat
+                </button>
               </div>
-              <p className="mt-1.5">
-                Live WhatsApp delivery is disabled until <span className="font-mono">WHATSAPP_ACCESS_TOKEN</span> and{' '}
-                <span className="font-mono">WHATSAPP_PHONE_NUMBER_ID</span> are added to backend
-                secrets. MailBridge AI will never pretend a message was sent when the API is
-                unconfigured.
+              <p>
+                You can text summaries directly to yourself on WhatsApp (<strong>{phone || defaultPhone}</strong>)
+                anytime with 1 click, or enable free automatic background delivery via CallMeBot:
               </p>
+              <ol className="list-decimal pl-4 space-y-0.5 text-[11px]">
+                <li>Add <span className="font-mono">+34 644 71 81 99</span> to your phone contacts as CallMeBot.</li>
+                <li>Send <span className="font-mono">I allow callmebot to send me messages</span> to it on WhatsApp.</li>
+                <li>Paste the API key you receive below and click <strong>Save &amp; Verify Number</strong>.</li>
+              </ol>
             </div>
           )}
 
           <form onSubmit={handleVerifyAndSave} className="mt-5 space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Recipient WhatsApp number (E.164)
-              </label>
-              <input
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+14155552671"
-                className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-[#174EA6] dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Recipient WhatsApp number (E.164)
+                </label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+256772946768"
+                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-[#174EA6] dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  CallMeBot API Key (optional, free auto-send)
+                </label>
+                <input
+                  type="password"
+                  value={botKeyDraft}
+                  onChange={(e) => setBotKeyDraft(e.target.value)}
+                  placeholder="Paste CallMeBot apikey"
+                  className="mt-1.5 w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-[#174EA6] dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Which analyzed emails auto-send to WhatsApp &amp; Chat?
+              </span>
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'All Summaries' },
+                    { id: 'urgent_only', label: 'Urgent Only' },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => onChangeAutoSendScope(mode.id)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                      autoSendScope === mode.id
+                        ? 'bg-[#174EA6] text-white dark:bg-[#00BCD4] dark:text-slate-950'
+                        : 'bg-white text-slate-600 border border-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <label className="flex items-start gap-3 cursor-pointer">
@@ -217,7 +311,26 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 <Send className="h-4 w-4" />
-                Send Test WhatsApp Alert
+                Send Test via API
+              </button>
+              <a
+                href={buildWhatsAppDeepLink(
+                  phone || defaultPhone,
+                  '*MailBridge AI · Self-Chat Connected*\nEmail summaries from MailBridge AI will be ready to send directly to your WhatsApp inbox.'
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+              >
+                <ExternalLink className="h-4 w-4" />
+                Text Myself Test on WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => downloadMailBridgeVCard(phone || defaultPhone)}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Save Contact (.vcf)
               </button>
               <button
                 type="button"

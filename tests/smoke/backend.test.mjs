@@ -56,6 +56,8 @@ test('new backend responds correctly without live provider credentials', async (
     ['invalid webhook', 'POST', '/api/gmail/watch-webhook', {}, 400],
     ['synthetic webhook', 'POST', '/api/gmail/watch-webhook', { message: { data: Buffer.from(JSON.stringify({ emailAddress: 'test@example.test', historyId: '123' })).toString('base64') } }, 200],
     ['invalid daily digest', 'POST', '/api/ai/daily-digest', { emails: [] }, 400],
+    ['invalid chat', 'POST', '/api/ai/chat', { message: '' }, 400],
+    ['missing Gemini key for chat', 'POST', '/api/ai/chat', { message: 'Summarize inbox', emails: [] }, 502],
     ['whatsapp webhook verify rejected', 'GET', '/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=abc', undefined, 403],
     ['whatsapp webhook inbound', 'POST', '/api/webhooks/whatsapp', { entry: [{ changes: [{ value: { messages: [{ id: 'wamid.test', from: '15555550123', text: { body: 'STATUS' } }] } }] }] }, 200],
     ['whatsapp events list', 'GET', '/api/notifications/whatsapp/events', undefined, 200],
@@ -74,6 +76,7 @@ test('new backend responds correctly without live provider credentials', async (
         const health = await response.json();
         assert.equal(health.geminiConfigured, false);
         assert.equal(health.whatsappConfigured, false);
+        assert.equal(health.chatEnabled, true);
       }
       if (name === 'synthetic webhook') assert.equal((await response.json()).acknowledged, true);
     });

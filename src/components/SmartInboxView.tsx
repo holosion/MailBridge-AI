@@ -57,6 +57,7 @@ interface SmartInboxViewProps {
     status: 'sent' | 'unconfigured' | 'failed' | 'preview';
     error?: string;
   }>;
+  onOpenInChat?: (email: EmailMessage, insight: EmailInsightRecord) => void;
   onGrantConsent: () => Promise<void>;
 }
 
@@ -79,6 +80,7 @@ export const SmartInboxView: React.FC<SmartInboxViewProps> = ({
   onAnalyzeEmail,
   onAnalyzeCustomEmail,
   onSendToWhatsApp,
+  onOpenInChat,
   onGrantConsent,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -578,14 +580,27 @@ export const SmartInboxView: React.FC<SmartInboxViewProps> = ({
                             {copiedKey === `wa_${selectedEmail.messageId}` ? 'Copied' : 'Copy'}
                           </button>
                           <a
-                            href={buildWhatsAppDeepLink(whatsappPhone, whatsappMessageText)}
+                            href={buildWhatsAppDeepLink(
+                              whatsappPhone || '+256772946768',
+                              whatsappMessageText
+                            )}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50 dark:border-emerald-900/60 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-900/60 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
                           >
-                            Open WhatsApp
+                            Text Myself on WhatsApp
                             <ExternalLink className="h-3 w-3" />
                           </a>
+                          {onOpenInChat && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenInChat(selectedEmail, selectedInsight)}
+                              className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-[#174EA6] hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-[#00BCD4] dark:hover:bg-slate-800"
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              Send to Chat
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={isSendingWa}
@@ -596,14 +611,14 @@ export const SmartInboxView: React.FC<SmartInboxViewProps> = ({
                                 status: res.status,
                                 text:
                                   res.status === 'sent'
-                                    ? 'Summary sent to your WhatsApp via Meta Cloud API.'
-                                    : res.error || 'Added to WhatsApp Preview & Delivery Log.',
+                                    ? 'Summary delivered to your WhatsApp inbox.'
+                                    : res.error || 'Added to MailBridge Chat—use "Text Myself on WhatsApp" above or configure CallMeBot/Meta in Alerts.',
                               });
                             }}
                             className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                           >
                             <Send className="h-3.5 w-3.5" />
-                            {isSendingWa ? 'Sending...' : 'Send to WhatsApp'}
+                            {isSendingWa ? 'Sending...' : 'Auto-Send WhatsApp'}
                           </button>
                         </div>
                       </div>

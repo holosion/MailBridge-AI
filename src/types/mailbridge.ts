@@ -1,7 +1,7 @@
 export type EmailPriority = 'urgent' | 'important' | 'normal' | 'promotions';
 export type DeadlineConfidence = 'explicit' | 'ambiguous' | 'none';
 export type SensitivityMode = 'balanced' | 'strict' | 'high_recall';
-export type NavTab = 'home' | 'inbox' | 'insights' | 'alerts' | 'settings';
+export type NavTab = 'home' | 'inbox' | 'chat' | 'insights' | 'alerts' | 'settings';
 
 export interface EmailMessage {
   messageId: string;
@@ -117,9 +117,11 @@ export interface WhatsAppPreviewMessage {
   direction: 'outbound' | 'inbound';
   title: string;
   text: string;
+  whatsappText?: string;
   status: string;
   timestampIso: string;
   messageId?: string;
+  priority?: EmailPriority;
 }
 
 export interface WhatsAppWebhookEvent {
@@ -139,6 +141,8 @@ export interface BackendHealth {
   whatsappConfigured: boolean;
   callmebotConfigured?: boolean;
   whatsappTemplateName: string;
+  defaultWhatsAppPhone?: string;
+  chatEnabled?: boolean;
   timestamp: string;
 }
 

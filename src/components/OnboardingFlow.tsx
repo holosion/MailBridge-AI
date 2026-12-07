@@ -28,6 +28,7 @@ interface OnboardingFlowProps {
   userEmail: string | null;
   gmailConnected: boolean;
   whatsappConfiguredOnServer: boolean;
+  defaultWhatsAppPhone?: string;
   onGoogleSignIn: () => Promise<void>;
   onConnectGmail: () => Promise<void>;
   onEnterDemoMode: () => void;
@@ -73,6 +74,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   userEmail,
   gmailConnected,
   whatsappConfiguredOnServer,
+  defaultWhatsAppPhone,
   onGoogleSignIn,
   onConnectGmail,
   onEnterDemoMode,
@@ -87,8 +89,8 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
 
   // Consent & preferences state
   const [aiConsent, setAiConsent] = useState(true);
-  const [phone, setPhone] = useState('');
-  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+  const [phone, setPhone] = useState(defaultWhatsAppPhone || '+256772946768');
+  const [whatsappOptIn, setWhatsappOptIn] = useState(true);
   const [whatsappFeedback, setWhatsappFeedback] = useState<string | null>(null);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([
     'university',
@@ -142,17 +144,14 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       setStep('preferences');
       return;
     }
+    if (phone.replace(/[^\d]/g, '').length < 8) {
+      setWhatsappFeedback('Please enter a valid international WhatsApp number (e.g. +256772946768).');
+      return;
+    }
     setBusy(true);
     try {
-      const result = await onSaveWhatsAppSetup(phone, whatsappOptIn);
-      if (result.status === 'verified') {
-        setStep('preferences');
-      } else {
-        setWhatsappFeedback(
-          result.error ||
-            'Number saved with pending status. Official Meta WhatsApp Cloud API delivery activates once server credentials are configured.'
-        );
-      }
+      await onSaveWhatsAppSetup(phone, whatsappOptIn);
+      setStep('preferences');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save WhatsApp settings.');
     } finally {
