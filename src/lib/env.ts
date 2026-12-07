@@ -8,6 +8,7 @@ const num = (d: number) => z.preprocess(blank, z.coerce.number().int().positive(
 
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
+  DIRECT_URL: z.string().min(1),
   APP_URL: z.string().url(),
   BETTER_AUTH_SECRET: z.string().min(32, "BETTER_AUTH_SECRET must be >= 32 chars"),
   ENCRYPTION_KEYS: z.string().min(1),

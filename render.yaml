@@ -1,0 +1,26 @@
+services:
+  - type: worker
+    name: mailbridge-background-worker
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run db:generate
+    startCommand: npm run worker
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: ENCRYPTION_KEYS
+        sync: false
+      - key: DEMO_MODE
+        value: "true"
+      - key: AI_PROVIDER
+        value: mock
+      - key: WHATSAPP_PROVIDER
+        value: mock
