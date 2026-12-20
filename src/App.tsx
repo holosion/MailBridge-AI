@@ -165,38 +165,48 @@ function MailBridgeShell() {
     const unsub = subscribeToAuthChanges(async (user, token) => {
       setAuthUser(user);
       setGmailToken(token);
-      if (user) {
-        setIsDemoMode(false);
-        const [prof, prefs, wa] = await Promise.all([
-          ensureUserProfile(user.uid, user.email || '', user.displayName || 'MailBridge User'),
-          ensureUserPreferences(user.uid),
-          ensureWhatsAppConfig(user.uid),
-        ]);
-        setProfile(prof);
-        setPreferences({
-          ...prefs,
-          whatsappAlertsEnabled: prefs.whatsappAlertsEnabled || Boolean(wa.phoneNumber),
-        });
-        setWhatsappConfig(
-          wa.phoneNumber
-            ? wa
-            : {
-                ...wa,
-                phoneNumber: defaultWhatsAppPhone,
-                optInGranted: true,
-              }
+      try {
+        if (user) {
+          setIsDemoMode(false);
+          const [prof, prefs, wa] = await Promise.all([
+            ensureUserProfile(user.uid, user.email || '', user.displayName || 'MailBridge User'),
+            ensureUserPreferences(user.uid),
+            ensureWhatsAppConfig(user.uid),
+          ]);
+          setProfile(prof);
+          setPreferences({
+            ...prefs,
+            whatsappAlertsEnabled: prefs.whatsappAlertsEnabled || Boolean(wa.phoneNumber),
+          });
+          setWhatsappConfig(
+            wa.phoneNumber
+              ? wa
+              : {
+                  ...wa,
+                  phoneNumber: defaultWhatsAppPhone,
+                  optInGranted: true,
+                }
+          );
+          setDarkMode(Boolean(prof.darkMode));
+        } else {
+          setProfile(null);
+          setPreferences(null);
+          setWhatsappConfig(null);
+          setInsights([]);
+          setReminders([]);
+          setAlerts([]);
+          setEmails([]);
+        }
+      } catch (err) {
+        console.error('Auth initialization error:', err);
+        setEmailError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to load your Firestore profile. Make sure Firestore Database is enabled.'
         );
-        setDarkMode(Boolean(prof.darkMode));
-      } else {
-        setProfile(null);
-        setPreferences(null);
-        setWhatsappConfig(null);
-        setInsights([]);
-        setReminders([]);
-        setAlerts([]);
-        setEmails([]);
+      } finally {
+        setAuthReady(true);
       }
-      setAuthReady(true);
     });
     return () => unsub();
   }, []);
