@@ -4,6 +4,8 @@ import type {
   DeadlineConfidence,
   EmailMessage,
   EmailPriority,
+  N8nSummaryPayload,
+  N8nWebhookConfig,
   SensitivityMode,
   SuggestedReplyDraft,
   UserPreferences,
@@ -414,4 +416,219 @@ export async function triggerBrowserUrgentNotification(
   } catch {
     return 'failed';
   }
+}
+
+export function getStoredN8nConfig(uid: string): N8nWebhookConfig {
+  const empty: N8nWebhookConfig = { enabled: false, webhookUrl: '', secret: '' };
+  if (typeof window === 'undefined') return empty;
+  try {
+    const raw = window.localStorage.getItem(storageKey('n8n', uid));
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<N8nWebhookConfig>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      webhookUrl: typeof parsed.webhookUrl === 'string' ? parsed.webhookUrl.trim() : '',
+      secret: typeof parsed.secret === 'string' ? parsed.secret : '',
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function saveStoredN8nConfig(uid: string, config: N8nWebhookConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean: N8nWebhookConfig = {
+      enabled: Boolean(config.enabled),
+      webhookUrl: config.webhookUrl.trim(),
+      secret: config.secret?.trim() || '',
+    };
+    window.localStorage.setItem(storageKey('n8n', uid), JSON.stringify(clean));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function isValidN8nWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sends a structured email summary to an n8n Webhook URL.
+ * Prefers the Express `/api/integrations/n8n/send` proxy when available (avoids CORS),
+ * and falls back to a direct browser POST when deployed purely on Firebase Hosting.
+ */
+export async function sendToN8nWebhook(
+  config: N8nWebhookConfig,
+  payload: N8nSummaryPayload
+): Promise<{
+  status: 'sent' | 'failed';
+  via: 'proxy' | 'direct';
+  error?: string;
+}> {
+  const webhookUrl = config.webhookUrl.trim();
+  if (!isValidN8nWebhookUrl(webhookUrl)) {
+    return {
+      status: 'failed',
+      via: 'direct',
+      error: 'Invalid n8n Webhook URL. Must start with https:// (or http://localhost).',
+    };
+  }
+
+  const secret = config.secret?.trim() || undefined;
+
+  // 1. Try Express backend proxy first (handles CORS cleanly)
+  try {
+    const proxyRes = await fetch('/api/integrations/n8n/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ webhookUrl, secret, payload }),
+    });
+    const contentType = proxyRes.headers.get('content-type') || '';
+    if (proxyRes.status !== 404 && contentType.includes('application/json')) {
+      const data = (await proxyRes.json()) as { ok?: boolean; error?: string };
+      if (proxyRes.ok && data.ok) {
+        return { status: 'sent', via: 'proxy' };
+      }
+      return {
+        status: 'failed',
+        via: 'proxy',
+        error: data.error || `n8n proxy returned HTTP ${proxyRes.status}`,
+      };
+    }
+  } catch {
+    // Express proxy not running (e.g. static Firebase Hosting) — fall back to direct fetch
+  }
+
+  // 2. Direct browser POST (for static Firebase Hosting without Express backend)
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (secret) {
+      headers['X-MailBridge-Secret'] = secret;
+    }
+    const directRes = await fetch(webhookUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!directRes.ok) {
+      const errText = await directRes.text().catch(() => '');
+      return {
+        status: 'failed',
+        via: 'direct',
+        error: `n8n webhook returned HTTP ${directRes.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`,
+      };
+    }
+    return { status: 'sent', via: 'direct' };
+  } catch (err) {
+    return {
+      status: 'failed',
+      via: 'direct',
+      error:
+        err instanceof Error
+          ? `${err.message} (If running on Firebase Hosting only, enable CORS on your n8n Webhook node.)`
+          : 'Failed to reach n8n webhook.',
+    };
+  }
+}
+
+export function getN8nWorkflowTemplateJson(): string {
+  const workflow = {
+    name: 'MailBridge AI -> WhatsApp Email Summaries',
+    nodes: [
+      {
+        parameters: {
+          httpMethod: 'POST',
+          path: 'mailbridge-whatsapp',
+          responseMode: 'onReceived',
+          options: {
+            allowedOrigins: '*',
+          },
+        },
+        id: 'mailbridge-webhook-trigger',
+        name: 'MailBridge Webhook',
+        type: 'n8n-nodes-base.webhook',
+        typeVersion: 2,
+        position: [240, 300],
+      },
+      {
+        parameters: {
+          jsCode: [
+            'const body = $input.first().json.body ?? $input.first().json;',
+            'const phoneRaw = String(body.recipientPhone || "").replace(/[^\\d]/g, "");',
+            'const priority = String(body.priority || "important").toUpperCase();',
+            'const lines = [',
+            '  `*MailBridge AI · ${priority}*`,',
+            '  `*From:* ${body.senderName || "Unknown Sender"}`,',
+            '  `*Subject:* ${body.subject || "(No subject)"}`,',
+            '  `*Summary:* ${body.summary || "No summary provided."}`,',
+            '  `*Action:* ${body.actionRequired || "Review email."}`',
+            '];',
+            'if (body.deadline && String(body.deadline).toLowerCase() !== "null") {',
+            '  lines.push(`*Deadline:* ${body.deadline}`);',
+            '}',
+            'const whatsappMessage = body.whatsappText || lines.join("\\n");',
+            'return [{ json: { ...body, recipientPhoneDigits: phoneRaw, whatsappMessage } }];',
+          ].join('\n'),
+        },
+        id: 'mailbridge-format-message',
+        name: 'Format WhatsApp Summary',
+        type: 'n8n-nodes-base.code',
+        typeVersion: 2,
+        position: [500, 300],
+      },
+      {
+        parameters: {
+          operation: 'send',
+          phoneNumberId: 'YOUR_WHATSAPP_PHONE_NUMBER_ID',
+          recipientPhoneNumber: '={{ $json.recipientPhoneDigits }}',
+          textBody: '={{ $json.whatsappMessage }}',
+        },
+        id: 'mailbridge-whatsapp-send',
+        name: 'Send WhatsApp Message',
+        type: 'n8n-nodes-base.whatsApp',
+        typeVersion: 1,
+        position: [760, 300],
+      },
+    ],
+    connections: {
+      'MailBridge Webhook': {
+        main: [[{ node: 'Format WhatsApp Summary', type: 'main', index: 0 }]],
+      },
+      'Format WhatsApp Summary': {
+        main: [[{ node: 'Send WhatsApp Message', type: 'main', index: 0 }]],
+      },
+    },
+    active: false,
+    settings: {
+      executionOrder: 'v1',
+    },
+  };
+  return JSON.stringify(workflow, null, 2);
+}
+
+export function downloadN8nWorkflowJson(): void {
+  if (typeof window === 'undefined') return;
+  const json = getN8nWorkflowTemplateJson();
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'mailbridge-whatsapp-n8n-workflow.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }

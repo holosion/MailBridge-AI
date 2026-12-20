@@ -918,6 +918,67 @@ async function createApp() {
     });
   });
 
+  // Forward an email summary or test ping to a user-configured n8n Webhook
+  app.post('/api/integrations/n8n/send', async (req: Request, res: Response) => {
+    const webhookUrl = String(req.body?.webhookUrl || '').trim();
+    const secret = String(req.body?.secret || '').trim();
+    const payload = req.body?.payload;
+
+    if (!webhookUrl || !payload || typeof payload !== 'object') {
+      return res.status(400).json({ ok: false, error: 'webhookUrl and payload are required.' });
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(webhookUrl);
+    } catch {
+      return res.status(400).json({ ok: false, error: 'Invalid n8n Webhook URL.' });
+    }
+
+    const isLocalhost = parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1';
+    const isHttps = parsedUrl.protocol === 'https:';
+    const isMetadataIp = parsedUrl.hostname === '169.254.169.254';
+    if ((!isHttps && !(parsedUrl.protocol === 'http:' && isLocalhost)) || isMetadataIp) {
+      return res.status(400).json({
+        ok: false,
+        error: 'n8n Webhook URL must use https:// (or http://localhost).',
+      });
+    }
+
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (secret) {
+        headers['X-MailBridge-Secret'] = secret;
+      }
+      const upstream = await fetch(parsedUrl.toString(), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const responseText = await upstream.text().catch(() => '');
+      if (!upstream.ok) {
+        return res.status(502).json({
+          ok: false,
+          status: upstream.status,
+          error: `n8n webhook returned HTTP ${upstream.status}${responseText ? `: ${responseText.slice(0, 160)}` : ''}`,
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        status: upstream.status,
+        responseBody: responseText.slice(0, 300),
+      });
+    } catch (err) {
+      return res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to reach n8n webhook.',
+      });
+    }
+  });
+
   // Recent WhatsApp webhook status/inbound events for live UI inspection
   app.get('/api/notifications/whatsapp/events', (_req: Request, res: Response) => {
     res.json({ events: recentWhatsAppEvents });

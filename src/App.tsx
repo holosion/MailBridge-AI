@@ -39,10 +39,13 @@ import {
   getStoredAutoSendScope,
   getStoredCallMeBotKey,
   getStoredChatMessages,
+  getStoredN8nConfig,
   isWithinQuietHours,
   saveStoredAutoSendScope,
   saveStoredCallMeBotKey,
   saveStoredChatMessages,
+  saveStoredN8nConfig,
+  sendToN8nWebhook,
   sendWhatsAppUrgentAlert,
   triggerBrowserUrgentNotification,
   verifyWhatsAppRecipient,
@@ -74,6 +77,7 @@ import type {
   EmailInsightRecord,
   EmailMessage,
   EmailPriority,
+  N8nWebhookConfig,
   NavTab,
   SensitivityMode,
   UserPreferences,
@@ -116,16 +120,21 @@ function MailBridgeShell() {
   const [autoSendScope, setAutoSendScope] = useState<AutoSendScope>(() =>
     getStoredAutoSendScope('demo_user')
   );
+  const [n8nConfig, setN8nConfig] = useState<N8nWebhookConfig>(() =>
+    getStoredN8nConfig('demo_user')
+  );
   const [darkMode, setDarkMode] = useState(false);
 
   const activeStorageUid = authUser && !isDemoMode ? authUser.uid : 'demo_user';
   const defaultWhatsAppPhone = backendHealth?.defaultWhatsAppPhone || '+256772946768';
   const effectiveWhatsAppPhone = whatsappConfig?.phoneNumber?.trim() || defaultWhatsAppPhone;
-  const hasAutoDeliveryApi = Boolean(
+  const hasDirectWhatsAppApi = Boolean(
     backendHealth?.whatsappConfigured ||
       backendHealth?.callmebotConfigured ||
       callmebotApiKey.trim()
   );
+  const hasN8nDelivery = Boolean(n8nConfig.enabled && n8nConfig.webhookUrl.trim());
+  const hasAutoDeliveryApi = hasDirectWhatsAppApi || hasN8nDelivery;
 
   // Track messageIds already alerted in current session to prevent duplicate dispatches
   const alertedMessageIdsRef = useRef<Set<string>>(new Set());
@@ -137,6 +146,7 @@ function MailBridgeShell() {
   useEffect(() => {
     setCallmebotApiKey(getStoredCallMeBotKey(activeStorageUid));
     setAutoSendScope(getStoredAutoSendScope(activeStorageUid));
+    setN8nConfig(getStoredN8nConfig(activeStorageUid));
     setWhatsappPreviewMessages(getStoredChatMessages(activeStorageUid));
   }, [activeStorageUid]);
 
@@ -430,21 +440,50 @@ function MailBridgeShell() {
         return;
       }
 
-      const waRes = await sendWhatsAppUrgentAlert({
-        phoneNumber: effectiveWhatsAppPhone,
-        senderName: email.senderName,
-        subject: email.subject,
-        summary,
-        actionRequired,
-        priority,
-        deadline,
-        whatsappSummary: formattedText,
-        callmebotApiKey,
-      });
+      let finalStatus: 'sent' | 'failed' | 'unconfigured' = 'unconfigured';
+      let finalError = '';
+
+      if (hasN8nDelivery) {
+        const n8nRes = await sendToN8nWebhook(n8nConfig, {
+          event: 'email_summary',
+          messageId: email.messageId,
+          senderName: email.senderName,
+          senderEmail: email.senderEmail,
+          subject: email.subject,
+          priority,
+          summary,
+          actionRequired,
+          deadline: deadline ?? null,
+          whatsappText: formattedText,
+          recipientPhone: effectiveWhatsAppPhone,
+          receivedAt: email.receivedAt,
+          sentAt: new Date().toISOString(),
+        });
+        finalStatus = n8nRes.status;
+        finalError = n8nRes.error || '';
+      }
+
+      if (hasDirectWhatsAppApi) {
+        const waRes = await sendWhatsAppUrgentAlert({
+          phoneNumber: effectiveWhatsAppPhone,
+          senderName: email.senderName,
+          subject: email.subject,
+          summary,
+          actionRequired,
+          priority,
+          deadline,
+          whatsappSummary: formattedText,
+          callmebotApiKey,
+        });
+        if (!hasN8nDelivery || waRes.status === 'sent') {
+          finalStatus = waRes.status;
+          finalError = waRes.error || '';
+        }
+      }
 
       setWhatsappPreviewMessages((prev) =>
         prev.map((m) =>
-          m.messageId === email.messageId ? { ...m, status: waRes.status } : m
+          m.messageId === email.messageId ? { ...m, status: finalStatus } : m
         )
       );
 
@@ -454,8 +493,8 @@ function MailBridgeShell() {
         priority: alertPriority,
         title: `${email.senderName}: ${email.subject}`,
         body: formattedText,
-        status: waRes.status,
-        errorDetail: waRes.error || '',
+        status: finalStatus,
+        errorDetail: finalError,
       });
     }
   };
@@ -553,17 +592,57 @@ function MailBridgeShell() {
         });
 
       const phone = effectiveWhatsAppPhone;
-      const res = await sendWhatsAppUrgentAlert({
-        phoneNumber: phone,
-        senderName: email.senderName,
-        subject: email.subject,
-        summary: insight.summary,
-        actionRequired: insight.actionRequired,
-        priority: insight.priority,
-        deadline: insight.deadline,
-        whatsappSummary: formattedText,
-        callmebotApiKey,
-      });
+      let res: {
+        configured: boolean;
+        status: 'sent' | 'unconfigured' | 'failed';
+        formattedMessage?: string;
+        error?: string;
+      } = {
+        configured: false,
+        status: 'unconfigured',
+        formattedMessage: formattedText,
+      };
+
+      if (hasN8nDelivery) {
+        const n8nRes = await sendToN8nWebhook(n8nConfig, {
+          event: 'email_summary',
+          messageId: email.messageId,
+          senderName: email.senderName,
+          senderEmail: email.senderEmail,
+          subject: email.subject,
+          priority: insight.priority,
+          summary: insight.summary,
+          actionRequired: insight.actionRequired,
+          deadline: insight.deadline || null,
+          whatsappText: formattedText,
+          recipientPhone: phone,
+          receivedAt: email.receivedAt,
+          sentAt: new Date().toISOString(),
+        });
+        res = {
+          configured: true,
+          status: n8nRes.status,
+          formattedMessage: formattedText,
+          error: n8nRes.error,
+        };
+      }
+
+      if (hasDirectWhatsAppApi) {
+        const directRes = await sendWhatsAppUrgentAlert({
+          phoneNumber: phone,
+          senderName: email.senderName,
+          subject: email.subject,
+          summary: insight.summary,
+          actionRequired: insight.actionRequired,
+          priority: insight.priority,
+          deadline: insight.deadline,
+          whatsappSummary: formattedText,
+          callmebotApiKey,
+        });
+        if (!hasN8nDelivery || directRes.status === 'sent') {
+          res = directRes;
+        }
+      }
 
       appendWhatsAppPreview({
         direction: 'outbound',
@@ -627,21 +706,44 @@ function MailBridgeShell() {
       const result = await generateAndSendDailyDigest({
         emails: sourceItems,
         phoneNumber: phone,
-        sendToWhatsApp: Boolean(sendLive && phone && hasAutoDeliveryApi),
+        sendToWhatsApp: Boolean(sendLive && phone && hasDirectWhatsAppApi),
         callmebotApiKey,
       });
 
-      const waStatus = result.whatsapp?.status ?? 'unconfigured';
+      let waStatus = result.whatsapp?.status ?? 'unconfigured';
+      let waError = result.whatsapp?.error;
+
+      if (sendLive && hasN8nDelivery) {
+        const n8nRes = await sendToN8nWebhook(n8nConfig, {
+          event: 'daily_digest',
+          messageId: 'daily_digest',
+          senderName: 'MailBridge AI Digest',
+          subject: result.digest.headline,
+          priority: 'important',
+          summary: result.digest.headline,
+          actionRequired: 'Review daily email digest.',
+          deadline: null,
+          whatsappText: result.digest.whatsappDigest,
+          recipientPhone: phone,
+          sentAt: new Date().toISOString(),
+        });
+        if (!hasDirectWhatsAppApi || n8nRes.status === 'sent') {
+          waStatus = n8nRes.status;
+          waError = n8nRes.error;
+        }
+      }
+
+      const deliveredViaAny = Boolean(result.whatsapp || (sendLive && hasN8nDelivery));
       appendWhatsAppPreview({
         direction: 'outbound',
         title: result.digest.headline,
         text: result.digest.whatsappDigest,
         whatsappText: result.digest.whatsappDigest,
-        status: result.whatsapp ? waStatus : 'self-chat ready',
+        status: deliveredViaAny ? waStatus : 'self-chat ready',
         messageId: 'daily_digest',
       });
 
-      if (result.whatsapp && phone) {
+      if (deliveredViaAny && phone) {
         await persistAlertEntry({
           messageId: 'daily_digest',
           channel: 'whatsapp',
@@ -649,15 +751,15 @@ function MailBridgeShell() {
           title: result.digest.headline,
           body: result.digest.whatsappDigest.slice(0, 680),
           status: waStatus,
-          errorDetail: result.whatsapp?.error || '',
+          errorDetail: waError || '',
         });
       }
 
       return {
         headline: result.digest.headline,
         whatsappDigest: result.digest.whatsappDigest,
-        status: result.whatsapp ? waStatus : ('preview' as const),
-        error: result.whatsapp?.error,
+        status: deliveredViaAny ? waStatus : ('preview' as const),
+        error: waError,
       };
     } finally {
       setGeneratingDigest(false);
@@ -1290,6 +1392,45 @@ function MailBridgeShell() {
               generatingDigest={generatingDigest}
               callmebotApiKey={callmebotApiKey}
               autoSendScope={autoSendScope}
+              n8nConfig={n8nConfig}
+              onSaveN8nConfig={(nextConfig) => {
+                setN8nConfig(nextConfig);
+                saveStoredN8nConfig(activeStorageUid, nextConfig);
+              }}
+              onTestN8nWebhook={async (configToTest) => {
+                const testSummary =
+                  'This is a live test summary from MailBridge AI to verify your n8n -> WhatsApp workflow.';
+                const whatsappText = formatEmailForWhatsApp({
+                  priority: 'urgent',
+                  senderName: 'MailBridge AI Test',
+                  subject: 'n8n WhatsApp Integration Connected',
+                  summary: testSummary,
+                  actionRequired: 'No action required — your n8n webhook is working.',
+                });
+                const res = await sendToN8nWebhook(configToTest, {
+                  event: 'test_ping',
+                  messageId: 'test_n8n_ping',
+                  senderName: 'MailBridge AI Test',
+                  subject: 'n8n WhatsApp Integration Connected',
+                  priority: 'urgent',
+                  summary: testSummary,
+                  actionRequired: 'No action required — your n8n webhook is working.',
+                  deadline: null,
+                  whatsappText,
+                  recipientPhone: effectiveWhatsAppPhone,
+                  sentAt: new Date().toISOString(),
+                });
+                await persistAlertEntry({
+                  messageId: 'test_n8n_ping',
+                  channel: 'whatsapp',
+                  priority: 'urgent',
+                  title: 'Test n8n Webhook -> WhatsApp',
+                  body: whatsappText,
+                  status: res.status,
+                  errorDetail: res.error || '',
+                });
+                return res;
+              }}
               onSaveCallMeBotKey={(key) => {
                 setCallmebotApiKey(key);
                 saveStoredCallMeBotKey(activeStorageUid, key);

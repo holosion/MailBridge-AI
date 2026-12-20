@@ -1,0 +1,71 @@
+{
+  "name": "MailBridge AI -> WhatsApp Email Summaries",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mailbridge-whatsapp",
+        "responseMode": "onReceived",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "mailbridge-webhook-trigger",
+      "name": "MailBridge Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst phoneRaw = String(body.recipientPhone || \"\").replace(/[^\\d]/g, \"\");\nconst priority = String(body.priority || \"important\").toUpperCase();\nconst lines = [\n  `*MailBridge AI · ${priority}*`,\n  `*From:* ${body.senderName || \"Unknown Sender\"}`,\n  `*Subject:* ${body.subject || \"(No subject)\"}`,\n  `*Summary:* ${body.summary || \"No summary provided.\"}`,\n  `*Action:* ${body.actionRequired || \"Review email.\"}`\n];\nif (body.deadline && String(body.deadline).toLowerCase() !== \"null\") {\n  lines.push(`*Deadline:* ${body.deadline}`);\n}\nconst whatsappMessage = body.whatsappText || lines.join(\"\\n\");\nreturn [{ json: { ...body, recipientPhoneDigits: phoneRaw, whatsappMessage } }];"
+      },
+      "id": "mailbridge-format-message",
+      "name": "Format WhatsApp Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "phoneNumberId": "YOUR_WHATSAPP_PHONE_NUMBER_ID",
+        "recipientPhoneNumber": "={{ $json.recipientPhoneDigits }}",
+        "textBody": "={{ $json.whatsappMessage }}"
+      },
+      "id": "mailbridge-whatsapp-send",
+      "name": "Send WhatsApp Message",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1,
+      "position": [760, 300]
+    }
+  ],
+  "connections": {
+    "MailBridge Webhook": {
+      "main": [
+        [
+          {
+            "node": "Format WhatsApp Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format WhatsApp Summary": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

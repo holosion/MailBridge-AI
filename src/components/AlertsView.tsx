@@ -5,22 +5,27 @@ import {
   CheckCircle2,
   Code2,
   Copy,
+  Download,
   ExternalLink,
   MessageSquare,
   RefreshCw,
   Send,
   ShieldAlert,
   Smartphone,
+  Workflow,
 } from 'lucide-react';
 import {
   buildWhatsAppDeepLink,
   downloadMailBridgeVCard,
+  downloadN8nWorkflowJson,
   fetchWhatsAppWebhookEvents,
+  isValidN8nWebhookUrl,
 } from '../services/aiService';
 import type {
   AlertLog,
   AutoSendScope,
   BackendHealth,
+  N8nWebhookConfig,
   UserPreferences,
   WhatsAppConfig,
   WhatsAppPreviewMessage,
@@ -36,6 +41,13 @@ interface AlertsViewProps {
   generatingDigest: boolean;
   callmebotApiKey: string;
   autoSendScope: AutoSendScope;
+  n8nConfig: N8nWebhookConfig;
+  onSaveN8nConfig: (config: N8nWebhookConfig) => void;
+  onTestN8nWebhook: (config: N8nWebhookConfig) => Promise<{
+    status: 'sent' | 'failed';
+    via: 'proxy' | 'direct';
+    error?: string;
+  }>;
   onSaveCallMeBotKey: (apiKey: string) => void;
   onChangeAutoSendScope: (scope: AutoSendScope) => void;
   onOpenChatTab: () => void;
@@ -68,6 +80,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   generatingDigest,
   callmebotApiKey,
   autoSendScope,
+  n8nConfig,
+  onSaveN8nConfig,
+  onTestN8nWebhook,
   onSaveCallMeBotKey,
   onChangeAutoSendScope,
   onOpenChatTab,
@@ -87,6 +102,17 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const [cmdBusy, setCmdBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [webhookEvents, setWebhookEvents] = useState<WhatsAppWebhookEvent[]>([]);
+  const [n8nEnabledDraft, setN8nEnabledDraft] = useState(n8nConfig.enabled);
+  const [n8nUrlDraft, setN8nUrlDraft] = useState(n8nConfig.webhookUrl);
+  const [n8nSecretDraft, setN8nSecretDraft] = useState(n8nConfig.secret || '');
+  const [n8nBusy, setN8nBusy] = useState(false);
+  const [n8nFeedback, setN8nFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    setN8nEnabledDraft(n8nConfig.enabled);
+    setN8nUrlDraft(n8nConfig.webhookUrl);
+    setN8nSecretDraft(n8nConfig.secret || '');
+  }, [n8nConfig.enabled, n8nConfig.webhookUrl, n8nConfig.secret]);
 
   useEffect(() => {
     setPhone(whatsappConfig?.phoneNumber || backendHealth?.defaultWhatsAppPhone || '+256772946768');
@@ -559,6 +585,144 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 <span>Native Android Kotlin / Compose source included in <span className="font-mono">/android</span></span>
               </div>
             </div>
+          </section>
+
+          {/* n8n Automation Webhook -> WhatsApp */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Workflow className="h-4 w-4 text-[#174EA6] dark:text-[#00BCD4]" />
+                  n8n Webhook → WhatsApp
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Forward analyzed email summaries &amp; daily digests to your n8n workflow to
+                  deliver on WhatsApp.
+                </p>
+              </div>
+              <span
+                className={`text-xs font-semibold whitespace-nowrap ${
+                  n8nConfig.enabled && isValidN8nWebhookUrl(n8nConfig.webhookUrl)
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-slate-400'
+                }`}
+              >
+                {n8nConfig.enabled && isValidN8nWebhookUrl(n8nConfig.webhookUrl)
+                  ? 'Connected'
+                  : 'Not Configured'}
+              </span>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmedUrl = n8nUrlDraft.trim();
+                if (n8nEnabledDraft && !isValidN8nWebhookUrl(trimmedUrl)) {
+                  setN8nFeedback('Please enter a valid https:// (or http://localhost) n8n Webhook URL.');
+                  return;
+                }
+                const next: N8nWebhookConfig = {
+                  enabled: n8nEnabledDraft,
+                  webhookUrl: trimmedUrl,
+                  secret: n8nSecretDraft.trim(),
+                };
+                onSaveN8nConfig(next);
+                setN8nFeedback(
+                  next.enabled
+                    ? 'n8n webhook saved. Email summaries will now forward to n8n.'
+                    : 'n8n forwarding paused (URL saved).'
+                );
+              }}
+              className="mt-4 space-y-3"
+            >
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={n8nEnabledDraft}
+                  onChange={(e) => setN8nEnabledDraft(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#174EA6]"
+                />
+                <span>Enable automatic n8n forwarding for email summaries</span>
+              </label>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  n8n Webhook URL (POST)
+                </label>
+                <input
+                  type="url"
+                  value={n8nUrlDraft}
+                  onChange={(e) => setN8nUrlDraft(e.target.value)}
+                  placeholder="https://your-n8n.app.n8n.cloud/webhook/mailbridge-whatsapp"
+                  className="mt-1 w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-[#174EA6] dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Optional Webhook Secret (<span className="font-mono">X-MailBridge-Secret</span>)
+                </label>
+                <input
+                  type="password"
+                  value={n8nSecretDraft}
+                  onChange={(e) => setN8nSecretDraft(e.target.value)}
+                  placeholder="Optional shared secret header"
+                  className="mt-1 w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-[#174EA6] dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              {n8nFeedback && (
+                <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  {n8nFeedback}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="submit"
+                  className="min-h-[38px] rounded-xl bg-[#174EA6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#123d84]"
+                >
+                  Save n8n Config
+                </button>
+                <button
+                  type="button"
+                  disabled={n8nBusy || !n8nUrlDraft.trim()}
+                  onClick={async () => {
+                    const next: N8nWebhookConfig = {
+                      enabled: true,
+                      webhookUrl: n8nUrlDraft.trim(),
+                      secret: n8nSecretDraft.trim(),
+                    };
+                    setN8nEnabledDraft(true);
+                    onSaveN8nConfig(next);
+                    setN8nBusy(true);
+                    setN8nFeedback(null);
+                    try {
+                      const res = await onTestN8nWebhook(next);
+                      setN8nFeedback(
+                        res.status === 'sent'
+                          ? `Test summary sent to n8n (${res.via})! Check your n8n executions & WhatsApp.`
+                          : res.error || 'Failed to reach n8n webhook.'
+                      );
+                    } finally {
+                      setN8nBusy(false);
+                    }
+                  }}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {n8nBusy ? 'Sending...' : 'Test n8n Webhook'}
+                </button>
+                <button
+                  type="button"
+                  onClick={downloadN8nWorkflowJson}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download Workflow JSON
+                </button>
+              </div>
+            </form>
           </section>
 
           {/* Delivery Status Log */}

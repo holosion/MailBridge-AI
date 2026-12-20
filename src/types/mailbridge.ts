@@ -148,6 +148,28 @@ export interface BackendHealth {
 
 export type AutoSendScope = 'all' | 'urgent_only';
 
+export interface N8nWebhookConfig {
+  enabled: boolean;
+  webhookUrl: string;
+  secret?: string;
+}
+
+export interface N8nSummaryPayload {
+  event: 'email_summary' | 'daily_digest' | 'test_ping';
+  messageId?: string;
+  senderName: string;
+  senderEmail?: string;
+  subject: string;
+  priority: EmailPriority | string;
+  summary: string;
+  actionRequired: string;
+  deadline?: string | null;
+  whatsappText: string;
+  recipientPhone: string;
+  receivedAt?: string;
+  sentAt: string;
+}
+
 export const FOCUS_CATEGORY_OPTIONS = [
   { id: 'university', label: 'University and education' },
   { id: 'jobs', label: 'Job opportunities' },
