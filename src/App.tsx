@@ -1080,10 +1080,6 @@ function MailBridgeShell() {
     sensitivity: SensitivityMode;
   }) => {
     if (!authUser) return;
-    await updateUserProfileFields(authUser.uid, {
-      aiConsentGranted: input.aiConsentGranted,
-      onboardingCompleted: true,
-    });
     const nextPrefs: Omit<UserPreferences, 'uid' | 'updatedAt'> = {
       focusCategories: input.focusCategories,
       prioritySenders: input.prioritySenders,
@@ -1094,11 +1090,36 @@ function MailBridgeShell() {
       pushAlertsEnabled: preferences?.pushAlertsEnabled ?? true,
       whatsappAlertsEnabled: Boolean(whatsappConfig?.optInGranted),
     };
-    await saveUserPreferences(authUser.uid, nextPrefs);
+
+    try {
+      await Promise.race([
+        Promise.all([
+          updateUserProfileFields(authUser.uid, {
+            aiConsentGranted: input.aiConsentGranted,
+            onboardingCompleted: true,
+          }),
+          saveUserPreferences(authUser.uid, nextPrefs),
+        ]),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Firestore save timed out')), 4000)
+        ),
+      ]);
+    } catch (err) {
+      console.warn('Continuing to dashboard despite Firestore onboarding write issue:', err);
+    }
+
     setProfile((prev) =>
       prev
         ? { ...prev, aiConsentGranted: input.aiConsentGranted, onboardingCompleted: true }
-        : prev
+        : {
+            uid: authUser.uid,
+            email: authUser.email || '',
+            displayName: authUser.displayName || 'MailBridge User',
+            onboardingCompleted: true,
+            gmailConnected: Boolean(gmailToken),
+            aiConsentGranted: input.aiConsentGranted,
+            darkMode,
+          }
     );
     setPreferences({ uid: authUser.uid, ...nextPrefs });
   };
